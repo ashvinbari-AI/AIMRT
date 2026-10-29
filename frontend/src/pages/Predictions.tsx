@@ -4,7 +4,7 @@ import { api, post, waitForJob } from '../api';
 import { cls, inr, num, pct, prob, STATUS_LABEL, ts } from '../format';
 import type { ForecastRow, Report } from '../types';
 
-type SortKey = 'rank' | 'expected_return_pct' | 'prob_positive' | 'width' | 'symbol';
+type SortKey = 'rank' | 'expected_return_pct' | 'interval_high_pct' | 'prob_positive' | 'width' | 'symbol';
 
 export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s: string) => void; onPaper: (r: ForecastRow) => void }) {
   const [report, setReport] = useState<Report | null>(null);
@@ -104,6 +104,7 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
             </select>
             <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)}>
               <option value="rank">Sort: rank</option><option value="expected_return_pct">Sort: expected return</option>
+              <option value="interval_high_pct">Sort: best case (upper range, ~5% chance higher)</option>
               <option value="prob_positive">Sort: P(positive)</option><option value="width">Sort: narrowest interval</option>
               <option value="symbol">Sort: symbol</option>
             </select>
