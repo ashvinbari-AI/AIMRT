@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -84,7 +85,9 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     p.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(p), timeout=30, check_same_thread=False)
     con.row_factory = sqlite3.Row
-    con.execute("PRAGMA journal_mode=WAL")
+    # WAL by default; DELETE inside Docker, where Windows bind mounts handle WAL's shared memory poorly.
+    mode = "DELETE" if os.getenv("SQLITE_JOURNAL_MODE", "WAL").upper() == "DELETE" else "WAL"
+    con.execute(f"PRAGMA journal_mode={mode}")
     con.execute("PRAGMA foreign_keys=ON")
     return con
 

@@ -482,13 +482,22 @@ def save_model(m: FittedModel, metrics: dict, status: str, policy: str) -> str:
     return str(path)
 
 
+def _local_path(stored: str, folder):
+    """Stored paths may come from another OS (e.g. Windows path read inside Docker); fall back to the file name."""
+    from pathlib import Path, PureWindowsPath
+    p = Path(stored)
+    if p.exists():
+        return p
+    return Path(folder) / PureWindowsPath(stored).name
+
+
 def load_active(mode: str) -> tuple[FittedModel | None, dict | None]:
     from . import db
     r = db.one("SELECT * FROM model_runs WHERE horizon=? AND is_active=1 ORDER BY trained_at_ist DESC LIMIT 1", (mode,))
     if not r:
         return None, None
     try:
-        obj = joblib.load(r["artifact_path"])
+        obj = joblib.load(_local_path(r["artifact_path"], settings.models_dir))
     except Exception as e:
         log.warning("could not load model %s: %s", r["version"], e)
         return None, r

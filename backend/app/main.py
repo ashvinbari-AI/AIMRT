@@ -36,6 +36,8 @@ SYMBOL_RE = re.compile(r"^[A-Za-z0-9&_\-^.]{1,30}$")
 @app.on_event("startup")
 def _startup():
     pipeline.mark_interrupted_jobs()
+    from . import scheduler
+    scheduler.start_if_enabled()
     n = paper.migrate_json_journal()
     if n:
         log.info("migrated %s legacy paper trades into SQLite", n)
@@ -89,7 +91,8 @@ def health():
     models = db.rows("SELECT version, horizon, status, trained_at_ist FROM model_runs WHERE is_active=1")
     return {"status": "ok", "server_time_ist": datetime.now(IST).isoformat(), "session_phase": cal.session_phase(),
             "next_target_session": str(cal.target_session()), "active_models": models,
-            "gemini_configured": settings.gemini_configured, "mode": "research + paper trading only"}
+            "gemini_configured": settings.gemini_configured, "mode": "research + paper trading only",
+            "scheduler": __import__("app.scheduler", fromlist=["status"]).status()}
 
 
 @app.get("/api/status")
@@ -153,7 +156,8 @@ def report_by_id(report_id: str):
     r = db.one("SELECT json_path FROM reports WHERE id=?", (report_id,))
     if not r:
         raise HTTPException(404, "report not found")
-    return _clean(_read_json(__import__("pathlib").Path(r["json_path"])))
+    from .modeling import _local_path
+    return _clean(_read_json(_local_path(r["json_path"], settings.history_dir)))
 
 
 @app.get("/api/report/export/{fmt}")
@@ -368,3 +372,11 @@ def intraday_watchlist(limit: int = Query(default=30, ge=1, le=200), refresh: bo
 def intraday_backtest(ticker: str):
     t, _ = _resolve(ticker)
     return _clean(trading_module.backtest_intraday(t))
+
+
+# ----------------------------------------------------------------------------- built dashboard (Docker / single-port mode)
+from .config import ROOT as _ROOT
+_DIST = _ROOT / "frontend" / "dist"
+if _DIST.exists():
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=str(_DIST), html=True), name="dashboard")

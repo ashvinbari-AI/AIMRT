@@ -88,6 +88,31 @@ Two windows:
 .\start_frontend.bat     # dashboard on http://127.0.0.1:5173
 ```
 
+## Run with Docker (one command)
+
+Requires Docker Desktop (running). From the project folder:
+
+```powershell
+docker compose up -d --build
+```
+
+Or double-click **`start_docker.bat`**. Then open **http://localhost:8765** (API docs: http://localhost:8765/docs).
+
+* One container serves the API **and** the dashboard, and runs the daily jobs itself on NSE trading days
+  (08:30 prepare, 09:00 pre-open report, 09:20 post-open update, IST). No Task Scheduler needed — but Docker Desktop
+  and the PC must be running at those times.
+* `./data` is mounted into the container, so reports, models, the SQLite database and paper trades are shared with the
+  non-Docker setup and survive restarts. On an empty `data` folder the first start downloads everything and trains
+  the models automatically (~30 minutes; progress under **Data Status → Background jobs**).
+* Your `.env` (Gemini key) is read at runtime and is **not** copied into the image. Port is bound to 127.0.0.1 only.
+* Don't run the Docker container and `start_backend.bat` at the same time — they share the same `data` folder.
+
+```powershell
+docker compose logs -f        # live logs
+docker compose down           # stop
+docker compose up -d --build  # rebuild after code changes
+```
+
 ## Generate a report now
 
 ```powershell
