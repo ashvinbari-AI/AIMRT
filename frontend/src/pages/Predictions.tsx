@@ -14,6 +14,7 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
   const [q, setQ] = useState('');
   const [conf, setConf] = useState<'all' | 'high' | 'medium' | 'low'>('all');
   const [showAll, setShowAll] = useState(false);
+  const [minRet, setMinRet] = useState<number | null>(null);
   const [sort, setSort] = useState<SortKey>('rank');
   const [open, setOpen] = useState<string | null>(null);
   const [explain, setExplain] = useState<Record<string, any>>({});
@@ -53,6 +54,7 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
     if (!report?.rows) return [];
     let rs = report.rows.filter((r) => showAll || r.rank != null);
     if (conf !== 'all') rs = rs.filter((r) => r.data_confidence === conf);
+    if (minRet != null) rs = rs.filter((r) => r.expected_return_pct >= minRet);
     if (q.trim()) {
       const s = q.trim().toUpperCase();
       rs = rs.filter((r) => r.symbol.toUpperCase().includes(s) || r.name.toUpperCase().includes(s));
@@ -61,7 +63,7 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
       : sort === 'rank' ? (r.rank ?? 1e9) : (r[sort] as any);
     const asc = sort === 'rank' || sort === 'symbol' || sort === 'width';
     return [...rs].sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * (asc ? 1 : -1); });
-  }, [report, q, conf, sort, showAll]);
+  }, [report, q, conf, sort, showAll, minRet]);
 
   const isPost = report?.mode === 'postopen';
   return (
@@ -96,6 +98,8 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
           {report.warnings.length > 0 && (
             <ul className="warnings">{report.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
           )}
+          {minRet != null && <div className="notice info">{rows.length} shares with expected return ≥ {minRet}%. “Max (best case)” is the top of the
+            90% range (about a 1-in-20 chance of a higher close); “Worst case” is the bottom (about 1-in-20 chance of lower).</div>}
           {report.summary && <div className="notice info"><b>Summary ({report.summary.source}):</b> {report.summary.text}</div>}
           <div className="toolbar">
             <label className="search"><Search size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter symbol or company" /></label>
@@ -104,9 +108,15 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
             </select>
             <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)}>
               <option value="rank">Sort: rank</option><option value="expected_return_pct">Sort: expected return</option>
-              <option value="interval_high_pct">Sort: best case (upper range, ~5% chance higher)</option>
+              <option value="interval_high_pct">Sort: max (best case)</option>
               <option value="prob_positive">Sort: P(positive)</option><option value="width">Sort: narrowest interval</option>
               <option value="symbol">Sort: symbol</option>
+            </select>
+            <select value={minRet ?? ''} onChange={(e) => setMinRet(e.target.value === '' ? null : Number(e.target.value))}>
+              <option value="">Min expected return: any</option>
+              <option value="1">Min expected return: 1%</option>
+              <option value="1.5">Min expected return: 1.5%</option>
+              <option value="2">Min expected return: 2%</option>
             </select>
             <label className="check"><input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />Show unranked (insufficient evidence)</label>
           </div>
@@ -114,7 +124,7 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
             <table>
               <thead><tr>
                 <th>#</th><th>Symbol</th><th>Prev close</th><th>Latest</th><th>Exp. close</th><th>Exp. return</th>
-                {isPost && <th>From open</th>}<th>P(up)</th><th>90% interval</th><th>Data</th><th>Main factors</th><th></th>
+                {isPost && <th>From open</th>}<th>P(up)</th><th>Worst case</th><th>Max (best case)</th><th>Data</th><th>Main factors</th><th></th>
               </tr></thead>
               <tbody>
                 {rows.map((r) => (
@@ -128,13 +138,14 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
                       <td className={cls(r.expected_return_pct)}><b>{pct(r.expected_return_pct, 2)}</b></td>
                       {isPost && <td className={cls(r.expected_return_from_open_pct)}>{pct(r.expected_return_from_open_pct, 2)}</td>}
                       <td>{prob(r.prob_positive)}</td>
-                      <td>{pct(r.interval_low_pct)} … {pct(r.interval_high_pct)}</td>
+                      <td className="neg">{pct(r.interval_low_pct)}</td>
+                      <td className="pos"><b>{pct(r.interval_high_pct)}</b></td>
                       <td><span className={`badge ${r.data_confidence}`}>{r.data_confidence}</span></td>
                       <td className="factors">{r.main_factors_text || '—'}</td>
                       <td><button className="link" onClick={(e) => { e.stopPropagation(); onOpenStock(r.yahoo_symbol); }}>Details</button></td>
                     </tr>
                     {open === r.yahoo_symbol && (
-                      <tr className="detail"><td colSpan={isPost ? 12 : 11}>
+                      <tr className="detail"><td colSpan={isPost ? 13 : 12}>
                         <div className="detailGrid">
                           <div>
                             <h4>Factors (linear contributions, log-odds)</h4>
