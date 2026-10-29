@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, BrainCircuit, Download, ExternalLink, RefreshCw, Search } from 'lucide-react';
+import { AlertTriangle, BrainCircuit, Download, RefreshCw, Search } from 'lucide-react';
 import { api, post, waitForJob } from '../api';
 import { cls, inr, num, pct, prob, STATUS_LABEL, ts } from '../format';
 import type { ForecastRow, Report } from '../types';
+import NewsPanel from '../components/NewsPanel';
 
 type SortKey = 'rank' | 'expected_return_pct' | 'interval_high_pct' | 'prob_positive' | 'width' | 'symbol';
 
@@ -153,12 +154,7 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
                               {(r.main_factors.opposing || []).map((f) => <li key={f.feature} className="neg">− {f.label} <small>({num(f.value, 4)}; {num(f.log_odds_contribution, 3)})</small></li>)}</ul>
                             <small className="muted">{r.main_factors.method}</small>
                           </div>
-                          <div>
-                            <h4>News evidence (not a model input)</h4>
-                            {r.catalysts.length ? <ul>{r.catalysts.map((a, i) => (
-                              <li key={i}><a href={a.url} target="_blank" rel="noreferrer">{a.title} <ExternalLink size={11} /></a><small className="sub">{a.source} · {ts(a.published_ist)}</small></li>))}</ul>
-                              : <p className="muted">{r.catalyst_summary}</p>}
-                          </div>
+                          <NewsPanel symbol={r.yahoo_symbol} />
                           <div>
                             <h4>Risk &amp; data quality</h4>
                             <p>{r.risk_warning}</p>

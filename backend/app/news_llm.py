@@ -20,33 +20,203 @@ from .config import IST, gemini_key, redact, settings
 log = logging.getLogger("imi.news")
 
 
-def news_for_stock(name: str, symbol: str, before: datetime | None = None, max_age_hours: int = 72,
-                   max_items: int = 5, timeout: int = 10) -> list[dict]:
-    import feedparser
-    before = before or datetime.now(IST)
-    clean = re.sub(r"\b(Limited|Ltd\.?)\b", "", name or symbol).strip()
-    q = requests.utils.quote(f'"{clean}" OR "{symbol}" NSE stock')
-    url = f"https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en"
+# Indian business-news publishers searched explicitly (Google News site: queries; links go to the publisher).
+TRUSTED_SOURCES = {
+    "economictimes.indiatimes.com": "The Economic Times", "etnownews.com": "ET Now", "ndtvprofit.com": "NDTV Profit",
+    "cnbctv18.com": "CNBC-TV18", "moneycontrol.com": "Moneycontrol", "livemint.com": "Mint",
+    "business-standard.com": "Business Standard", "thehindubusinessline.com": "BusinessLine",
+    "financialexpress.com": "Financial Express", "reuters.com": "Reuters",
+}
+TRUSTED_NAMES = {"the economic times", "et now", "ndtv profit", "cnbc tv18", "cnbc-tv18", "moneycontrol", "moneycontrol.com",
+                 "livemint", "mint", "business standard", "the hindu businessline", "businessline", "financial express",
+                 "the financial express", "reuters"}
+NOT_AVAILABLE = {
+    "LiveSquawk": "paid real-time audio/terminal service; no public feed",
+    "ScoutQuest": "no public news feed found",
+}
+_GENERIC = {"limited", "ltd", "ltd.", "industries", "industry", "corporation", "corp", "company", "co", "enterprises",
+            "services", "technologies", "holdings", "india", "of", "the", "and", "&"}
+_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36"}
+_SUFFIX = re.compile(r"\s+-\s+[^-]+$")   # " - Publisher" appended by Google News
+_cache: dict = {}
+
+
+def _clean_name(name: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"\b(Limited|Ltd\.?)\b", "", name or "", flags=re.I)).strip()
+
+
+def _match_terms(name: str, symbol: str) -> list[str]:
+    """Phrases a headline must contain to count as being about this company."""
+    clean = _clean_name(name)
+    core = " ".join(w for w in clean.split() if w.lower() not in _GENERIC)
+    terms = {clean.lower()}
+    if core and (len(core.split()) > 1 or len(core) >= 4):
+        terms.add(core.lower())
+    if symbol and symbol.isalpha() and len(symbol) >= 3:
+        terms.add(symbol.lower())
+    return [t for t in terms if t]
+
+
+def _has(text: str, term: str) -> bool:
+    return re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", text) is not None
+
+
+def _relevant(title: str, terms: list[str]) -> bool:
+    t = title.lower()
+    return any(_has(t, term) for term in terms)
+
+
+# Market context required for headlines from non-finance outlets (names like "Eternal" are common words).
+_MARKET_WORDS = re.compile(
+    r"\b(stocks?|share price|shares of|target|nse|bse|sensex|nifty|results?|q[1-4]|quarter|profit|revenue|ebitda|"
+    r"brokerage|ipo|dividend|stake|m-?cap|market cap|rating|upgrade|downgrade|buy|sell|hold|order|deal|acquisition|"
+    r"merger|board|earnings|guidance|block deal|fii|dii|rally|slumps?|surges?|jumps?|falls?|gains?)\b", re.I)
+
+
+# Non-trusted outlets must also show Indian-market context (foreign firms share names, e.g. Taiwan's Eternal Materials).
+_INDIA_CONTEXT = re.compile(r"(\b(nse|bse|sensex|nifty|inr|rs\.?|crore|lakh|india|indian|mumbai|dalal street|sebi)\b|₹)", re.I)
+INDIAN_OUTLETS = {"goodreturns", "upstox", "business today", "zee business", "the hindu", "hindustan times", "india today",
+                  "news18", "cnbc tv18 hindi", "the times of india", "times of india", "groww", "trendlyne", "5paisa",
+                  "angel one", "outlook business", "fortune india", "inc42", "entrackr", "moneylife", "bq prime",
+                  "the hindu businessline", "deccan herald", "economic times hindi"}
+
+
+def _look_alikes(name: str, symbol: str, terms: list[str]) -> list[str]:
+    """Names of *other* listed companies that contain this company's match terms (e.g. Reliance Power vs Reliance)."""
     try:
-        r = requests.get(url, timeout=timeout, headers={"User-Agent": "Mozilla/5.0"})
-        feed = feedparser.parse(r.content)
+        from .universe import load_master
+        m = load_master()
+    except Exception:
+        return []
+    own = _clean_name(name).lower()
+    out = set()
+    for n, s in zip(m["name"], m["symbol"]):
+        other = _clean_name(str(n)).lower()
+        if s == symbol or not other or other == own:
+            continue
+        if any(_has(other, t) for t in terms) and len(other) > min(len(t) for t in terms):
+            out.add(other)
+    return sorted(out, key=len, reverse=True)
+
+
+def _about_other_company(title: str, own_terms: list[str], own_full: str, look_alikes: list[str]) -> bool:
+    t = title.lower()
+    if own_full and _has(t, own_full):
+        return False
+    for other in look_alikes:
+        core = " ".join(w for w in other.split() if w not in _GENERIC)
+        for phrase in {other, core} - {""}:
+            if phrase not in own_terms and _has(t, phrase):
+                return True
+    return False
+
+
+def _google(query: str, timeout: int = 10) -> list:
+    import feedparser
+    url = f"https://news.google.com/rss/search?q={requests.utils.quote(query)}&hl=en-IN&gl=IN&ceid=IN:en"
+    try:
+        return feedparser.parse(requests.get(url, timeout=timeout, headers=_UA).content).entries
     except Exception as e:
-        log.info("news fetch failed for %s: %s", symbol, e)
+        log.info("google news query failed: %s", e)
+        return []
+
+
+def news_for_stock(name: str, symbol: str, before: datetime | None = None, max_age_hours: int = 72,
+                   max_items: int = 12, timeout: int = 10) -> list[dict]:
+    """Headlines naming the company: Indian business publishers first, then other outlets.
+    Only items published before `before` and within `max_age_hours` are kept."""
+    before = before or datetime.now(IST)
+    clean = _clean_name(name) or symbol
+    days = max(1, -(-max_age_hours // 24))
+    sites = " OR ".join(f"site:{d}" for d in TRUSTED_SOURCES)
+    queries = [f'"{clean}" when:{days}d ({sites})', f'"{clean}" (share OR shares OR stock OR NSE) when:{days}d']
+    if symbol and symbol.isalpha() and symbol.lower() != clean.lower():
+        queries.append(f'"{symbol}" NSE when:{days}d')
+    terms = _match_terms(name, symbol)
+    look_alikes = _look_alikes(name, symbol, terms)
+    own_full = clean.lower()
+    seen, out = set(), []
+    for q in queries:
+        for e in _google(q, timeout):
+            raw = str(getattr(e, "title", ""))
+            try:
+                pub = parsedate_to_datetime(getattr(e, "published", "")).astimezone(IST)
+            except Exception:
+                continue
+            if pub > before or pub < before - timedelta(hours=max_age_hours) or not _relevant(raw, terms):
+                continue
+            title = _SUFFIX.sub("", raw)
+            key = re.sub(r"[^a-z0-9]", "", title.lower())[:90]
+            if key in seen:
+                continue
+            seen.add(key)
+            src_obj = getattr(e, "source", None)
+            src = str(getattr(src_obj, "title", "")) if src_obj else ""
+            href = str(getattr(src_obj, "href", "")) if src_obj else ""
+            trusted = src.lower() in TRUSTED_NAMES or any(d in href for d in TRUSTED_SOURCES)
+            if not trusted and not _MARKET_WORDS.search(title):
+                continue  # e.g. a band or game that shares the company's name
+            if not trusted and src.lower() not in INDIAN_OUTLETS and not _INDIA_CONTEXT.search(title):
+                continue  # e.g. a foreign company with the same name
+            if _about_other_company(title, terms, own_full, look_alikes):
+                continue  # e.g. "Reliance Power" when looking for Reliance Industries
+            out.append({"title": title[:300], "url": str(getattr(e, "link", "")), "published_ist": pub.isoformat(),
+                        "source": src, "trusted_source": trusted,
+                        "retrieved_via": "Google News RSS (verify on the publisher / NSE filings)"})
+    out.sort(key=lambda x: x["published_ist"], reverse=True)
+    out.sort(key=lambda x: not x["trusted_source"])   # stable: trusted publishers first, newest first within each
+    return out[:max_items]
+
+
+def nse_announcements(symbol: str, before: datetime | None = None, days: int = 7, max_items: int = 8,
+                      timeout: int = 15) -> list[dict]:
+    """Official corporate announcements filed on NSE (the most reliable catalyst evidence)."""
+    before = before or datetime.now(IST)
+    try:
+        s = requests.Session()
+        s.headers.update({**_UA, "Accept": "application/json",
+                          "Referer": "https://www.nseindia.com/companies-listing/corporate-filings-announcements"})
+        s.get("https://www.nseindia.com/", timeout=timeout)
+        r = s.get("https://www.nseindia.com/api/corporate-announcements",
+                  params={"index": "equities", "symbol": symbol}, timeout=timeout)
+        r.raise_for_status()
+        data = r.json()
+    except Exception as e:
+        log.info("NSE announcements failed for %s: %s", symbol, e)
         return []
     out = []
-    for e in feed.entries:
+    for a in data if isinstance(data, list) else []:
         try:
-            pub = parsedate_to_datetime(getattr(e, "published", "")).astimezone(IST)
+            pub = datetime.strptime(a.get("an_dt", ""), "%d-%b-%Y %H:%M:%S").replace(tzinfo=IST)
         except Exception:
             continue
-        if pub > before or pub < before - timedelta(hours=max_age_hours):
+        if pub > before or pub < before - timedelta(days=days):
             continue
-        src = getattr(e, "source", None)
-        out.append({"title": str(getattr(e, "title", ""))[:300], "url": str(getattr(e, "link", "")),
-                    "published_ist": pub.isoformat(), "source": str(getattr(src, "title", "")) if src else "",
-                    "retrieved_via": "Google News RSS (aggregator; verify on the original publisher / NSE filings)"})
+        out.append({"title": str(a.get("desc", ""))[:200], "details": str(a.get("attchmntText", "") or "")[:600],
+                    "url": a.get("attchmntFile") or "", "published_ist": pub.isoformat(),
+                    "source": "NSE corporate announcement (official)", "trusted_source": True})
     out.sort(key=lambda x: x["published_ist"], reverse=True)
     return out[:max_items]
+
+
+def gather_news(name: str, symbol: str, days: int = 3, before: datetime | None = None) -> dict:
+    """All evidence for one stock: official NSE filings + publisher headlines. Cached for 10 minutes."""
+    key = (symbol, days, before.isoformat() if before else None)
+    hit = _cache.get(key)
+    if hit and (datetime.now(IST) - hit[0]).total_seconds() < 600:
+        return hit[1]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        fa = ex.submit(nse_announcements, symbol, before, max(days, 7))
+        fn = ex.submit(news_for_stock, name, symbol, before, days * 24)
+        ann, arts = fa.result(), fn.result()
+    res = {"symbol": symbol, "announcements": ann, "articles": arts, "days": days,
+           "sources_checked": ["NSE corporate announcements (official)"] + list(TRUSTED_SOURCES.values())
+                              + ["other outlets via Google News"],
+           "not_available": NOT_AVAILABLE, "retrieved_at_ist": datetime.now(IST).isoformat(),
+           "note": "Headlines are evidence to verify, not proof of cause, and are not model inputs."}
+    _cache[key] = (datetime.now(IST), res)
+    return res
 
 
 def _numbers(text: str) -> set[float]:
@@ -88,6 +258,7 @@ def explain_forecast(row: dict) -> dict:
                                        "expected_return_pct", "prob_positive", "interval_low_pct", "interval_high_pct",
                                        "data_confidence", "model_status", "main_factors", "risk_warning"]}
     facts["headlines"] = row.get("catalysts") or []
+    facts["nse_announcements"] = row.get("announcements") or []
     res = gemini_generate(PROMPT_RULES + "FORECAST_JSON=" + json.dumps(facts, ensure_ascii=False, default=str), facts)
     if res["text"] is None:
         res["text"] = rule_summary(row)
@@ -101,7 +272,7 @@ def rule_summary(row: dict) -> str:
     f = row.get("main_factors") or {}
     sup = ", ".join(x["label"] for x in f.get("supporting", [])[:3]) or "none"
     opp = ", ".join(x["label"] for x in f.get("opposing", [])[:3]) or "none"
-    n = len(row.get("catalysts") or [])
+    n = len(row.get("catalysts") or []) + len(row.get("announcements") or [])
     return (f"Model estimate for {row.get('symbol')} on {row.get('target_session')}: expected "
             f"{row.get('expected_return_pct')}% vs previous close (90% interval {row.get('interval_low_pct')}% to "
             f"{row.get('interval_high_pct')}%), calibrated P(positive close) {row.get('prob_positive')}. "

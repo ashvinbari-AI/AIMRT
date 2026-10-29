@@ -21,7 +21,7 @@ from . import db, market_calendar as cal, paper, pipeline, providers, universe
 from .config import IST, settings
 from .features import FEATURE_LABELS, adjusted, stock_indicators
 from .modeling import load_active
-from .news_llm import explain_forecast
+from .news_llm import explain_forecast, gather_news
 
 pipeline.setup_logging()
 log = logging.getLogger("imi.api")
@@ -240,7 +240,17 @@ def explain(symbol: str):
     row = next((r for r in rep.get("rows", []) if r["yahoo_symbol"] == t), None)
     if not row:
         raise HTTPException(404, "Symbol not in the latest report")
+    if not row.get("catalysts") and not row.get("announcements"):
+        n = gather_news(row["name"], row["symbol"], days=3)
+        row = {**row, "catalysts": n["articles"], "announcements": n["announcements"]}
     return _clean({"symbol": row["symbol"], "explanation": explain_forecast(row), "generated_at_ist": datetime.now(IST).isoformat()})
+
+
+@app.get("/api/news/{symbol}")
+def news(symbol: str, days: int = Query(3, ge=1, le=14)):
+    """Official NSE announcements + Indian business-news headlines for any NSE share (on demand, cached 10 min)."""
+    t, meta = _resolve(symbol)
+    return _clean(gather_news(str(meta.get("name") or meta.get("symbol")), str(meta.get("symbol") or t.replace(".NS", "")), days=days))
 
 
 # ----------------------------------------------------------------------------- models / backtests

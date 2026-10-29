@@ -17,7 +17,7 @@ from . import db, market_calendar as cal, providers, universe
 from .config import IST, settings
 from .features import FEATURE_SETS, build_features, lookahead_check, point_in_time_violations
 from .modeling import STATUS_TEXT, fit_model, load_active, save_model, valid_rows, walk_forward
-from .news_llm import morning_summary, news_for_stock
+from .news_llm import gather_news, morning_summary
 
 log = logging.getLogger("imi.pipeline")
 REPORT_COLUMNS = [
@@ -345,15 +345,18 @@ def generate_report(mode: str = "preopen", refresh: bool = True, at: datetime | 
         rows = ranked + unranked
         if with_news and rows:
             top = [r for r in ranked[:settings.news_top_n]]
-            with ThreadPoolExecutor(max_workers=6) as ex:
-                res_news = list(ex.map(lambda r: news_for_stock(r["name"], r["symbol"], before=at), top))
+            with ThreadPoolExecutor(max_workers=4) as ex:
+                res_news = list(ex.map(lambda r: gather_news(r["name"], r["symbol"], days=3, before=at), top))
             for r, n in zip(top, res_news):
                 news_rows[r["yahoo_symbol"]] = n
         for r in rows:
-            r["catalysts"] = news_rows.get(r["yahoo_symbol"], [])
-            r["catalyst_summary"] = ("; ".join(f"{a['title']} ({a['source']}, {a['published_ist'][:16]})" for a in r["catalysts"][:3])
-                                     if r["catalysts"] else ("No headline retrieved in the last 72h" if r["yahoo_symbol"] in news_rows
-                                                             else "News not checked (outside top-N)"))
+            n = news_rows.get(r["yahoo_symbol"])
+            r["catalysts"] = n["articles"] if n else []
+            r["announcements"] = n["announcements"] if n else []
+            items = r["announcements"][:2] + r["catalysts"][:3]
+            r["catalyst_summary"] = ("; ".join(f"{a['title']} ({a['source']}, {a['published_ist'][:16]})" for a in items)
+                                     if items else ("No NSE filing or headline found in the last 3 days" if n
+                                                    else "News not pre-fetched for this rank; open the row to load it"))
         status = "ok" if ranked and mkt_ok and not (fetch and fetch["error"]) else ("partial" if ranked else "failed")
         if mrun["status"] != "validated_weak_edge":
             warnings.append(f"Model status '{mrun['status']}': {STATUS_TEXT.get(mrun['status'], '')} "
