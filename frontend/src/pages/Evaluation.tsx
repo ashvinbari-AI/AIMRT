@@ -22,13 +22,13 @@ function Calibration({ bins }: { bins: any[] }) {
   return (
     <ResponsiveContainer width="100%" height={240}>
       <ComposedChart data={data}>
-        <CartesianGrid strokeDasharray="3 3" stroke="#e5ece8" />
+        <CartesianGrid strokeDasharray="3 3" stroke="#f6e3d2" />
         <XAxis type="number" dataKey="predicted" domain={[0, 1]} tick={{ fontSize: 11 }} name="predicted" />
         <YAxis type="number" domain={[0, 1]} tick={{ fontSize: 11 }} width={40} />
         <Tooltip formatter={(v: any) => num(v, 3)} />
         <Legend />
         <Line data={[{ predicted: 0, observed: 0 }, { predicted: 1, observed: 1 }]} dataKey="observed" name="perfect calibration" stroke="#aaa" dot={false} strokeDasharray="4 4" />
-        <Scatter dataKey="observed" name="observed positive rate" fill="#176c53" />
+        <Scatter dataKey="observed" name="observed positive rate" fill="#ea580c" />
       </ComposedChart>
     </ResponsiveContainer>
   );
