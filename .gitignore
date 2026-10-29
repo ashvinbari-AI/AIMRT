@@ -1,9 +1,20 @@
+# Secrets
 .env
+.env.*
+!.env.example
+
+# Python / Node
 .venv/
 __pycache__/
 *.py[cod]
+.pytest_cache/
 node_modules/
 dist/
-data/cache/
-data/reports/
+
+# Generated data (keep the official symbol list only)
+data/*
+!data/universe.csv
+*.joblib
+*.sqlite3*
+
 .DS_Store

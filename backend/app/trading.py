@@ -1,4 +1,4 @@
-"""Intraday research, risk sizing, paper trading and backtests.
+"""Legacy intraday watchlist (5-minute rule score) and intraday ORB diagnostic backtest.
 
 Free-source prices are best-effort and NOT guaranteed real-time. Never use this
 module to place live orders. All paper orders are local records only.
@@ -39,15 +39,10 @@ def load_json(path, default):
 def save_json(path, obj): path.write_text(json.dumps(obj, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
 
 def universe():
-    p=DATA/"universe.csv"
-    if not p.exists(): return pd.DataFrame(columns=["symbol","name","exchange","yahoo_symbol"])
-    d=pd.read_csv(p).fillna("")
-    for c in ["symbol","name","exchange","yahoo_symbol"]:
-        if c not in d: d[c]=""
-    d["yahoo_symbol"]=d["yahoo_symbol"].astype(str).str.strip()
-    # Prioritize NSE only for this version; limit universe to configured scan size.
-    d=d[d["exchange"].astype(str).str.upper().eq("NSE") & d["yahoo_symbol"].str.endswith(".NS")]
-    return d.drop_duplicates("yahoo_symbol").head(int(os.getenv("MAX_SCAN_SYMBOLS","250")))
+    """Liquid NSE universe built by app.universe (EQ series, traded-value screen)."""
+    from .universe import load_liquid
+    d = load_liquid()
+    return d[d["yahoo_symbol"].astype(str).str.endswith(".NS")].drop_duplicates("yahoo_symbol")
 
 def fetch_intraday(ticker, refresh=True, period="5d"):
     """5-minute bars; yfinance history is limited and not an exchange-grade live feed."""
@@ -196,60 +191,8 @@ def build_watchlist(limit=50, refresh=True):
     save_json(REPORTS/"morning_watchlist.json",out)
     return out
 
-def estimate_costs(buy_value, sell_value, brokerage_per_order=20.0, slippage_bps=5.0):
-    """Approximate NSE cash intraday charges; edit to match broker tariff and current taxes."""
-    turnover=max(0,buy_value)+max(0,sell_value)
-    brokerage=min(brokerage_per_order,buy_value*0.0003)+min(brokerage_per_order,sell_value*0.0003)
-    stt=max(0,sell_value)*0.00025
-    exchange=turnover*0.0000297
-    sebi=turnover*0.000001
-    stamp=max(0,buy_value)*0.00003
-    gst=0.18*(brokerage+exchange+sebi)
-    slippage=turnover*(slippage_bps/10000)
-    return {"brokerage_estimate":round(brokerage,2),"stt_estimate":round(stt,2),"exchange_txn_estimate":round(exchange,2),
-      "sebi_fee_estimate":round(sebi,2),"stamp_duty_estimate":round(stamp,2),"gst_estimate":round(gst,2),
-      "slippage_estimate":round(slippage,2),"total_estimated_cost":round(brokerage+stt+exchange+sebi+stamp+gst+slippage,2),
-      "disclaimer":"Illustrative only. Rates, rounding, broker plan and exchange levies can change; verify with broker contract note."}
+from .paper import estimate_costs  # shared cost model (single source of truth)
 
-def journal_path(): return DATA/"reports"/"paper_trades.json"
-def get_journal(): return load_json(journal_path(),{"trades":[]})
-def paper_open(payload):
-    ticker=str(payload.get("ticker","")).strip()
-    if not ticker or not ticker.endswith(".NS"): raise ValueError("Only NSE Yahoo symbols ending .NS are accepted in paper mode")
-    price=safe_float(payload.get("entry_price")); stop=safe_float(payload.get("stop_loss"))
-    qty=int(safe_float(payload.get("quantity"),0) or 0)
-    if not price or not stop or price<=stop or qty<1: raise ValueError("Require entry_price > stop_loss and quantity >= 1")
-    if price*qty>CAPITAL: raise ValueError("Position gross value exceeds simulator capital")
-    risk=(price-stop)*qty
-    costs_at_stop=estimate_costs(price*qty,stop*qty,slippage_bps=float(os.getenv("SIM_SLIPPAGE_BPS","5")))
-    planned_loss_including_costs=risk+costs_at_stop["total_estimated_cost"]
-    if planned_loss_including_costs>CAPITAL*RISK_PCT/100+0.01: raise ValueError("Planned stop loss plus estimated costs exceeds the 1% simulator risk budget")
-    j=get_journal(); open_trades=[t for t in j["trades"] if t["status"]=="OPEN"]
-    if len(open_trades)>=MAX_OPEN: raise ValueError(f"Maximum open paper positions ({MAX_OPEN}) reached")
-    trade={"id":str(uuid.uuid4())[:8],"ticker":ticker,"symbol":payload.get("symbol",ticker.split('.')[0]),
-      "side":"BUY","entry_price":round(price,2),"stop_loss":round(stop,2),"target_price":safe_float(payload.get("target_price"),round(price+2*(price-stop),2)),
-      "quantity":qty,"planned_risk_inr":round(risk,2),"estimated_costs_at_stop":costs_at_stop,
-      "planned_loss_including_costs_inr":round(planned_loss_including_costs,2),"entry_time_ist":iso_now(),"status":"OPEN","exit_price":None,"exit_time_ist":None,
-      "gross_pnl_inr":None,"estimated_costs":None,"net_pnl_inr":None,"notes":str(payload.get("notes","Manual approval confirmed for PAPER trade only"))}
-    j["trades"].append(trade); save_json(journal_path(),j); return {"trade":trade,"journal_count":len(j["trades"]),"mode":"PAPER_ONLY_NO_BROKER_ORDER"}
-
-def paper_close(trade_id, payload):
-    j=get_journal(); price=safe_float(payload.get("exit_price")); found=None
-    if not price or price<=0: raise ValueError("exit_price must be positive")
-    for t in j["trades"]:
-        if t["id"]==trade_id and t["status"]=="OPEN": found=t; break
-    if not found: raise ValueError("Open paper trade not found")
-    buy=found["entry_price"]*found["quantity"]; sell=price*found["quantity"]
-    costs=estimate_costs(buy,sell,slippage_bps=float(os.getenv("SIM_SLIPPAGE_BPS","5")))
-    gross=(price-found["entry_price"])*found["quantity"]
-    found.update({"exit_price":round(price,2),"exit_time_ist":iso_now(),"status":"CLOSED","gross_pnl_inr":round(gross,2),
-      "estimated_costs":costs,"net_pnl_inr":round(gross-costs["total_estimated_cost"],2),"exit_notes":str(payload.get("notes","Manual paper close"))})
-    save_json(journal_path(),j); return {"trade":found,"mode":"PAPER_ONLY_NO_BROKER_ORDER"}
-
-def journal_summary():
-    j=get_journal(); ts=j["trades"]; closed=[t for t in ts if t["status"]=="CLOSED"]
-    return {"trades":ts,"open_count":sum(t["status"]=="OPEN" for t in ts),"closed_count":len(closed),
-      "net_pnl_inr":round(sum(t.get("net_pnl_inr") or 0 for t in closed),2),"mode":"PAPER_ONLY_NO_BROKER_ORDER"}
 
 def backtest_intraday(ticker, days=5, slippage_bps=5):
     """Illustrative 5-minute opening-range breakout backtest; data history is short/limited."""
@@ -282,27 +225,6 @@ def backtest_intraday(ticker, days=5, slippage_bps=5):
           "exit":round(exit_price,2),"exit_reason":exit_reason,"quantity":qty,"gross_pnl":round(gross,2),"costs":costs["total_estimated_cost"],"net_pnl":round(gross-costs["total_estimated_cost"],2)})
     return summarize_backtest(ticker,"intraday_same_day_5m_ORB",trades,"Free-source 5m history is short and may be delayed/incomplete; this is a diagnostic, not a validated strategy.")
 
-def backtest_overnight(ticker, period="5y", slippage_bps=5):
-    """Separate daily-candle overnight diagnostic: buy after close signal, exit next close."""
-    try: df=yf.download(ticker,period=period,interval="1d",auto_adjust=False,progress=False,threads=False,timeout=20)
-    except Exception: df=pd.DataFrame()
-    if df is None or df.empty: return {"ticker":ticker,"error":"No daily data available."}
-    if isinstance(df.columns,pd.MultiIndex): df.columns=df.columns.get_level_values(0)
-    d=df.dropna(subset=["Close"]).copy(); d["SMA20"]=d.Close.rolling(20).mean(); d["VOL20"]=d.Volume.rolling(20).mean()
-    trades=[]
-    for i in range(20,len(d)-1):
-        row=d.iloc[i]; nxt=d.iloc[i+1]
-        # Signal at close i; entry at next open to avoid same-close look-ahead; exit next close.
-        if row.Close>row.SMA20 and row.Volume>row.VOL20 and safe_float(row.Close/row.Open-1,0)>0:
-            entry=safe_float(nxt.Open); exitp=safe_float(nxt.Close)
-            if not entry or not exitp: continue
-            stop=entry*0.99; qty=min(math.floor((CAPITAL*RISK_PCT/100)/(entry-stop)),math.floor(CAPITAL/entry))
-            if qty<1: continue
-            gross=(exitp-entry)*qty; costs=estimate_costs(entry*qty,exitp*qty,slippage_bps=slippage_bps)
-            trades.append({"date":str(pd.Timestamp(d.index[i+1]).date()),"entry":round(entry,2),"exit":round(exitp,2),"quantity":qty,
-              "gross_pnl":round(gross,2),"costs":costs["total_estimated_cost"],"net_pnl":round(gross-costs["total_estimated_cost"],2),"stop_reference":round(stop,2)})
-    return summarize_backtest(ticker,"overnight_daily_close_to_next_close",trades,"Separate overnight test; next-open entry and next-close exit; daily bars cannot model intraday stop execution or gap risk fully.")
-
 def summarize_backtest(ticker, kind, trades, disclaimer):
     net=[x["net_pnl"] for x in trades]; gross=[x["gross_pnl"] for x in trades]
     wins=sum(x>0 for x in net); losses=sum(x<0 for x in net)
@@ -310,36 +232,3 @@ def summarize_backtest(ticker, kind, trades, disclaimer):
       "win_rate":round(wins/len(trades),4) if trades else None,"gross_pnl_inr":round(sum(gross),2),"estimated_costs_inr":round(sum(x["costs"] for x in trades),2),
       "net_pnl_inr":round(sum(net),2),"average_net_per_trade_inr":round(sum(net)/len(net),2) if net else None,"trades":trades,
       "disclaimer":disclaimer+" Excludes survivorship bias and may use incomplete free-source data. Historical results do not predict future outcomes."}
-
-def explain_intraday(ticker):
-    """Optional on-demand Gemini synthesis; technical data and news are supplied facts only."""
-    key=os.getenv("GEMINI_API_KEY","").strip()
-    if not key: return {"status":"not_configured","message":"GEMINI_API_KEY is not set; technical ranking still works without Gemini."}
-    matches=universe(); m=matches[matches.yahoo_symbol.str.upper()==ticker.upper()]
-    if m.empty: raise ValueError("Ticker is not in the current liquid NSE universe file")
-    row=m.iloc[0].to_dict(); bars=fetch_intraday(ticker,refresh=False)
-    if bars.empty: return {"status":"no_data","message":"No intraday bars available for this symbol."}
-    d=enrich_intraday(bars); session=d[d.SessionDate==now_ist().date()]
-    if session.empty: session=d.tail(30)
-    last=session.iloc[-1]
-    articles=[]
-    try:
-        from .core import news_for_stock
-        articles=news_for_stock(str(row.get("name",ticker)),str(row.get("symbol",ticker)),max_items=5)
-    except Exception: pass
-    facts={"ticker":ticker,"last_bar_ist":str(session.index[-1]),"close":safe_float(last.Close),"open":safe_float(last.Open),
-           "vwap":safe_float(last.get("VWAP")),"ema9":safe_float(last.get("EMA9")),"ema20":safe_float(last.get("EMA20")),
-           "relative_volume":safe_float(last.get("RelVol")),"source":"Yahoo Finance via yfinance, unofficial, best effort"}
-    try:
-        from google import genai
-        client=genai.Client(api_key=key)
-        response=client.models.generate_content(model=os.getenv("GEMINI_MODEL","gemini-2.5-flash"),contents=(
-          "You are an evidence-grounded market research explainer, not an adviser. Use only the JSON facts below. "
-          "Do not infer that a headline caused a move. Separate facts from hypotheses; say cause unconfirmed if not proven. "
-          "Mention stale/delayed-data limitations, risks, and that this is not a buy/sell instruction.\nFACTS="+
-          json.dumps(facts,ensure_ascii=False)+"\nNEWS_HEADLINES="+json.dumps(articles,ensure_ascii=False)))
-        return {"status":"ok","summary":response.text or "No explanation returned","facts":facts,"articles":articles,
-                "warning":"Gemini may be wrong; verify headlines and prices independently."}
-    except Exception as e:
-        return {"status":"fallback","summary":"Gemini unavailable; inspect the technical facts and original headlines manually.","facts":facts,
-                "articles":articles,"error":str(e)[:200]}
