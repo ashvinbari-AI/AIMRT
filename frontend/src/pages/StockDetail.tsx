@@ -38,11 +38,11 @@ export default function StockDetail({ symbol, onSymbol }: { symbol: string; onSy
               <h3>Daily close (last 250 sessions)</h3>
               <ResponsiveContainer width="100%" height={280}>
                 <ComposedChart data={data.history}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#f6e3d2" />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#ece8f6" />
                   <XAxis dataKey="date" minTickGap={40} tick={{ fontSize: 11 }} />
                   <YAxis domain={['auto', 'auto']} tick={{ fontSize: 11 }} width={60} />
                   <Tooltip />
-                  <Line type="monotone" dataKey="close" stroke="#ea580c" dot={false} strokeWidth={1.8} />
+                  <Line type="monotone" dataKey="close" stroke="#7c3aed" dot={false} strokeWidth={1.8} />
                 </ComposedChart>
               </ResponsiveContainer>
             </div>
@@ -76,16 +76,16 @@ export default function StockDetail({ symbol, onSymbol }: { symbol: string; onSy
                   MAE {num(rel.mae_pct, 2)}% · Brier {num(rel.brier, 4)} · 90% interval coverage {prob(rel.interval_coverage)}</p>
                 <ResponsiveContainer width="100%" height={260}>
                   <ComposedChart data={rel.series}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#f6e3d2" />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#ece8f6" />
                     <XAxis dataKey="date" minTickGap={40} tick={{ fontSize: 11 }} />
                     <YAxis tick={{ fontSize: 11 }} unit="%" width={50} />
                     <Tooltip />
                     <Legend />
                     <ReferenceLine y={0} stroke="#999" />
-                    <Area dataKey="hi_pct" name="interval high" stroke="none" fill="#ffe2c6" />
+                    <Area dataKey="hi_pct" name="interval high" stroke="none" fill="#ede4ff" />
                     <Area dataKey="lo_pct" name="interval low" stroke="none" fill="#ffffff" />
-                    <Line dataKey="actual_pct" name="actual %" stroke="#b5452f" dot={false} strokeWidth={1.2} />
-                    <Line dataKey="expected_pct" name="expected %" stroke="#ea580c" dot={false} strokeWidth={1.8} />
+                    <Line dataKey="actual_pct" name="actual %" stroke="#e64980" dot={false} strokeWidth={1.2} />
+                    <Line dataKey="expected_pct" name="expected %" stroke="#7c3aed" dot={false} strokeWidth={1.8} />
                   </ComposedChart>
                 </ResponsiveContainer>
                 <small className="muted">Source: {rel.source_file}. These are historical out-of-sample predictions from the pre-open model.</small>
