@@ -4,8 +4,6 @@ import { api, post, waitForJob } from '../api';
 import { cls, inr, num, pct, prob, STATUS_LABEL, ts } from '../format';
 import type { ForecastRow, Report } from '../types';
 
-const retTier = (v: number) => (v >= 2 ? 'tier3' : v >= 1.5 ? 'tier2' : v >= 1 ? 'tier1' : '');
-
 type SortKey = 'rank' | 'expected_return_pct' | 'prob_positive' | 'width' | 'symbol';
 
 export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s: string) => void; onPaper: (r: ForecastRow) => void }) {
@@ -16,7 +14,6 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
   const [q, setQ] = useState('');
   const [conf, setConf] = useState<'all' | 'high' | 'medium' | 'low'>('all');
   const [showAll, setShowAll] = useState(false);
-  const [minRet, setMinRet] = useState<number | null>(null);
   const [sort, setSort] = useState<SortKey>('rank');
   const [open, setOpen] = useState<string | null>(null);
   const [explain, setExplain] = useState<Record<string, any>>({});
@@ -56,7 +53,6 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
     if (!report?.rows) return [];
     let rs = report.rows.filter((r) => showAll || r.rank != null);
     if (conf !== 'all') rs = rs.filter((r) => r.data_confidence === conf);
-    if (minRet != null) rs = rs.filter((r) => r.expected_return_pct >= minRet);
     if (q.trim()) {
       const s = q.trim().toUpperCase();
       rs = rs.filter((r) => r.symbol.toUpperCase().includes(s) || r.name.toUpperCase().includes(s));
@@ -65,7 +61,7 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
       : sort === 'rank' ? (r.rank ?? 1e9) : (r[sort] as any);
     const asc = sort === 'rank' || sort === 'symbol' || sort === 'width';
     return [...rs].sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * (asc ? 1 : -1); });
-  }, [report, q, conf, sort, showAll, minRet]);
+  }, [report, q, conf, sort, showAll]);
 
   const isPost = report?.mode === 'postopen';
   return (
@@ -100,11 +96,6 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
           {report.warnings.length > 0 && (
             <ul className="warnings">{report.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
           )}
-          {minRet != null && (
-            <div className="notice warn"><AlertTriangle size={15} /> Showing {rows.length} stocks with model-expected return ≥ {minRet}%.
-              On the out-of-sample holdout, stocks predicted ≥ 1% did <b>not</b> outperform (most closed lower). A higher predicted
-              number is not a higher-confidence signal — check P(up) and the interval, and see Model Evaluation.</div>
-          )}
           {report.summary && <div className="notice info"><b>Summary ({report.summary.source}):</b> {report.summary.text}</div>}
           <div className="toolbar">
             <label className="search"><Search size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter symbol or company" /></label>
@@ -116,13 +107,6 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
               <option value="prob_positive">Sort: P(positive)</option><option value="width">Sort: narrowest interval</option>
               <option value="symbol">Sort: symbol</option>
             </select>
-            <select value={minRet ?? ''} onChange={(e) => setMinRet(e.target.value === '' ? null : Number(e.target.value))}>
-              <option value="">All expected returns</option>
-              <option value="1">Expected return ≥ 1%</option>
-              <option value="1.5">Expected return ≥ 1.5%</option>
-              <option value="2">Expected return ≥ 2%</option>
-            </select>
-            <span className="legend"><i className="sw tier1" />≥ 1% <i className="sw tier2" />≥ 1.5% <i className="sw tier3" />≥ 2%</span>
             <label className="check"><input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />Show unranked (insufficient evidence)</label>
           </div>
           <div className="tableWrap">
@@ -134,7 +118,7 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
               <tbody>
                 {rows.map((r) => (
                   <Fragment key={r.yahoo_symbol}>
-                    <tr className={`${retTier(r.expected_return_pct)} ${open === r.yahoo_symbol ? 'sel' : ''}`} onClick={() => setOpen(open === r.yahoo_symbol ? null : r.yahoo_symbol)}>
+                    <tr className={open === r.yahoo_symbol ? 'sel' : ''} onClick={() => setOpen(open === r.yahoo_symbol ? null : r.yahoo_symbol)}>
                       <td>{r.rank ?? '—'}</td>
                       <td><b>{r.symbol}</b><small className="sub">{r.name}</small></td>
                       <td>{inr(r.previous_close)}<small className="sub">{r.previous_close_date}</small></td>
