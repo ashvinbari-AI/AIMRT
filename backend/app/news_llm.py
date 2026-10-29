@@ -31,7 +31,7 @@ TRUSTED_NAMES = {"the economic times", "et now", "ndtv profit", "cnbc tv18", "cn
                  "livemint", "mint", "business standard", "the hindu businessline", "businessline", "financial express",
                  "the financial express", "reuters"}
 NOT_AVAILABLE = {
-    "LiveSquawk": "paid real-time audio/terminal service; no public feed",
+    "LiveSquawk audio squawk": "paid real-time service; only its public 'latest news' page is used",
     "ScoutQuest": "no public news feed found",
 }
 _GENERIC = {"limited", "ltd", "ltd.", "industries", "industry", "corporation", "corp", "company", "co", "enterprises",
@@ -199,6 +199,138 @@ def nse_announcements(symbol: str, before: datetime | None = None, days: int = 7
     return out[:max_items]
 
 
+# ----------------------------------------------------------------------------- reliability ("confidence") of news
+RELIABILITY_ORDER = {"official": 0, "high": 1, "medium": 2, "low": 3}
+_STOP = {"with", "from", "that", "this", "after", "over", "into", "amid", "says", "will", "have", "more", "than",
+         "what", "when", "your", "their", "about", "shares", "stock", "stocks", "share", "price", "today", "news"}
+
+
+def reliability(item: dict) -> tuple[str, str]:
+    src = (item.get("source") or "").lower()
+    if "nse corporate announcement" in src:
+        return "official", "Company filing on the stock exchange"
+    if item.get("trusted_source") or src.startswith("livesquawk"):
+        return "high", "Established financial news organisation"
+    if src in INDIAN_OUTLETS:
+        return "medium", "Indian finance / broker website"
+    return "low", "Smaller or aggregator website — verify before relying on it"
+
+
+def _tokens(title: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", title.lower()) if len(w) >= 4 and w not in _STOP}
+
+
+def annotate(items: list[dict]) -> list[dict]:
+    """Add reliability level and cross-source corroboration (same story reported by other outlets)."""
+    toks = [_tokens(i["title"]) for i in items]
+    for k, it in enumerate(items):
+        lvl, why = reliability(it)
+        it["reliability"], it["reliability_reason"] = lvl, why
+        others = set()
+        for j, other in enumerate(items):
+            if j == k or other.get("source") == it.get("source") or not toks[k] or not toks[j]:
+                continue
+            shared = len(toks[k] & toks[j])
+            overlap = shared / max(1, min(len(toks[k]), len(toks[j])))
+            if shared >= 3 and overlap >= 0.6:  # same story, not just the same company name
+                others.add(other.get("source"))
+        it["corroborated_by"] = sorted(s for s in others if s)
+    return items
+
+
+# ----------------------------------------------------------------------------- market-wide news
+LIVESQUAWK_URL = "https://www.livesquawk.com/latest-news"
+MARKET_FEEDS = {
+    "The Economic Times": "https://economictimes.indiatimes.com/markets/stocks/rssfeeds/2146842.cms",
+    "CNBC-TV18": "https://www.cnbctv18.com/commonfeeds/v1/cne/rss/market.xml",
+    "Moneycontrol": "https://www.moneycontrol.com/rss/latestnews.xml",
+    "Mint": "https://www.livemint.com/rss/markets",
+    "Business Standard": "https://www.business-standard.com/rss/markets-106.rss",
+    "NDTV Profit": "https://feeds.feedburner.com/ndtvprofit-latest",
+}
+_INDIA_MACRO = re.compile(r"\b(india|indian|nifty|sensex|rbi|rupee|inr|sebi|nse|bse|fii|dii|gift nifty|crude|brent|"
+                          r"fed|fomc|us yields?|treasury|dollar index|opec)\b", re.I)
+_market_cache: dict = {}
+
+
+def livesquawk_latest(timeout: int = 15) -> list[dict]:
+    """Public 'Newsfeed highlights' from LiveSquawk (personal, non-commercial use per its terms; source credited)."""
+    import html as _html
+    try:
+        page = requests.get(LIVESQUAWK_URL, headers=_UA, timeout=timeout).text
+    except Exception as e:
+        log.info("LiveSquawk fetch failed: %s", e)
+        return []
+    out = []
+    for block in re.split(r"<div class='latest__news__each ", page)[1:]:
+        t = re.search(r"latest_news_each_title'>(.*?)</div>", block, re.S)
+        tm = re.search(r"data-item-time='(\d+)'", block)
+        if not t or not tm:
+            continue
+        body = re.search(r"latest_news__each__body'>(.*?)</div>", block, re.S)
+        details = _html.unescape(re.sub(r"<[^>]+>", " ", body.group(1))) if body else ""
+        out.append({"title": _html.unescape(re.sub(r"<[^>]+>", "", t.group(1))).strip()[:300],
+                    "details": re.sub(r"\s+", " ", details).strip()[:600], "url": LIVESQUAWK_URL,
+                    "published_ist": datetime.fromtimestamp(int(tm.group(1)), IST).isoformat(),
+                    "source": "LiveSquawk", "trusted_source": True,
+                    "retrieved_via": "livesquawk.com public newsfeed (personal, non-commercial use; © Global News Services)"})
+    return out
+
+
+def _rss(name: str, url: str, timeout: int = 12) -> list[dict]:
+    import feedparser
+    try:
+        f = feedparser.parse(requests.get(url, headers=_UA, timeout=timeout).content)
+    except Exception as e:
+        log.info("feed %s failed: %s", name, e)
+        return []
+    out = []
+    for e in f.entries:
+        try:
+            pub = parsedate_to_datetime(getattr(e, "published", "")).astimezone(IST)
+        except Exception:
+            continue
+        out.append({"title": str(getattr(e, "title", "")).strip()[:300], "url": str(getattr(e, "link", "")),
+                    "published_ist": pub.isoformat(), "source": name, "trusted_source": True,
+                    "retrieved_via": "publisher RSS feed"})
+    return out
+
+
+def market_news(hours: int = 12, india_relevant_only: bool = False, max_items: int = 60) -> dict:
+    """Market-wide headlines: LiveSquawk (global macro) + Indian business publishers' market feeds. Cached 5 min."""
+    key = (hours, india_relevant_only)
+    hit = _market_cache.get(key)
+    if hit and (datetime.now(IST) - hit[0]).total_seconds() < 300:
+        return hit[1]
+    from concurrent.futures import ThreadPoolExecutor
+    jobs = {"LiveSquawk": livesquawk_latest, **{n: (lambda n=n, u=u: _rss(n, u)) for n, u in MARKET_FEEDS.items()}}
+    with ThreadPoolExecutor(max_workers=7) as ex:
+        res = {n: ex.submit(fn) for n, fn in jobs.items()}
+        got = {n: f.result() for n, f in res.items()}
+    cutoff = datetime.now(IST) - timedelta(hours=hours)
+    items, seen = [], set()
+    for n, lst in got.items():
+        for it in lst:
+            if datetime.fromisoformat(it["published_ist"]) < cutoff:
+                continue
+            k = re.sub(r"[^a-z0-9]", "", it["title"].lower())[:90]
+            if k in seen:
+                continue
+            seen.add(k)
+            it["india_relevant"] = n != "LiveSquawk" or bool(_INDIA_MACRO.search(it["title"] + " " + it.get("details", "")))
+            items.append(it)
+    if india_relevant_only:
+        items = [i for i in items if i["india_relevant"]]
+    items.sort(key=lambda x: x["published_ist"], reverse=True)
+    items = annotate(items[:max_items])
+    out = {"items": items, "hours": hours, "retrieved_at_ist": datetime.now(IST).isoformat(),
+           "sources": {n: len(v) for n, v in got.items()},
+           "note": "LiveSquawk content is shown for personal, non-commercial use as permitted by its terms; "
+                   "headlines are context, not trade signals or model inputs."}
+    _market_cache[key] = (datetime.now(IST), out)
+    return out
+
+
 def gather_news(name: str, symbol: str, days: int = 3, before: datetime | None = None) -> dict:
     """All evidence for one stock: official NSE filings + publisher headlines. Cached for 10 minutes."""
     key = (symbol, days, before.isoformat() if before else None)
@@ -209,10 +341,15 @@ def gather_news(name: str, symbol: str, days: int = 3, before: datetime | None =
     with ThreadPoolExecutor(max_workers=2) as ex:
         fa = ex.submit(nse_announcements, symbol, before, max(days, 7))
         fn = ex.submit(news_for_stock, name, symbol, before, days * 24)
-        ann, arts = fa.result(), fn.result()
+        ann, arts = annotate(fa.result()), annotate(fn.result())
+    # LiveSquawk headlines that name this company (rare: its feed is mostly global macro).
+    terms = _match_terms(name, symbol)
+    ls = [i for i in livesquawk_latest() if _relevant(i["title"] + " " + i.get("details", ""), terms)
+          and (before is None or datetime.fromisoformat(i["published_ist"]) <= before)]
+    arts = annotate(sorted(arts + ls, key=lambda x: x["published_ist"], reverse=True)) if ls else arts
     res = {"symbol": symbol, "announcements": ann, "articles": arts, "days": days,
            "sources_checked": ["NSE corporate announcements (official)"] + list(TRUSTED_SOURCES.values())
-                              + ["other outlets via Google News"],
+                              + ["LiveSquawk latest news", "other outlets via Google News"],
            "not_available": NOT_AVAILABLE, "retrieved_at_ist": datetime.now(IST).isoformat(),
            "note": "Headlines are evidence to verify, not proof of cause, and are not model inputs."}
     _cache[key] = (datetime.now(IST), res)

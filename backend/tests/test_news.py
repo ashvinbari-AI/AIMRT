@@ -37,3 +37,33 @@ def test_look_alike_company_headlines_are_excluded():
                                     "reliance industries", look)
     # Mentioning the full own name keeps the headline even if a look-alike is also named.
     assert not _about_other_company("Reliance Industries and Reliance Power both rise", terms, "reliance industries", look)
+
+
+def test_reliability_levels_and_corroboration():
+    from app.news_llm import annotate
+    items = annotate([
+        {"title": "Godrej Consumer Q2 Results: Profit rises 14% to Rs 523 crore", "source": "The Economic Times", "trusted_source": True},
+        {"title": "Godrej Consumer Q2 results: profit rises 14%, revenue up", "source": "CNBC-TV18", "trusted_source": True},
+        {"title": "Board meeting outcome", "source": "NSE corporate announcement (official)", "trusted_source": True},
+        {"title": "Godrej Consumer share price live", "source": "Upstox"},
+        {"title": "Random blog says buy now", "source": "someblog.example"},
+    ])
+    assert [i["reliability"] for i in items] == ["high", "high", "official", "medium", "low"]
+    assert items[0]["corroborated_by"] == ["CNBC-TV18"] and items[1]["corroborated_by"] == ["The Economic Times"]
+    assert items[4]["corroborated_by"] == []
+
+
+def test_livesquawk_parser(monkeypatch):
+    from app import news_llm
+    html = ("<div class='latest__news__each latest__news__each--p1 '><div class='latest_news_each_text'>"
+            "<div class='latest_news_each_title'>US GDP Annualised (Q/Q) Q3 A: 3.4% (est 3.2%)</div>"
+            "<div class='latest_news_each_time' data-item-time='1793278200'>5 minutes ago</div>"
+            "<div class='latest_news__each__body'><p>- Personal Consumption: 3.8%</p></div></div></div>")
+
+    class R:
+        text = html
+    monkeypatch.setattr(news_llm.requests, "get", lambda *a, **k: R())
+    out = news_llm.livesquawk_latest()
+    assert len(out) == 1 and out[0]["source"] == "LiveSquawk"
+    assert out[0]["title"].startswith("US GDP") and "Personal Consumption" in out[0]["details"]
+    assert out[0]["published_ist"].endswith("+05:30")

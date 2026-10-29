@@ -4,6 +4,7 @@ import { api, post, waitForJob } from '../api';
 import { cls, inr, num, pct, prob, STATUS_LABEL, ts } from '../format';
 import type { ForecastRow, Report } from '../types';
 import NewsPanel from '../components/NewsPanel';
+import MarketNews from '../components/MarketNews';
 
 type SortKey = 'rank' | 'expected_return_pct' | 'interval_high_pct' | 'prob_positive' | 'width' | 'symbol';
 
@@ -101,6 +102,7 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
           )}
           {minRet != null && <div className="notice info">{rows.length} shares with expected return ≥ {minRet}%. “Max (best case)” is the top of the
             90% range (about a 1-in-20 chance of a higher close); “Worst case” is the bottom (about 1-in-20 chance of lower).</div>}
+          <MarketNews />
           {report.summary && <div className="notice info"><b>Summary ({report.summary.source}):</b> {report.summary.text}</div>}
           <div className="toolbar">
             <label className="search"><Search size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter symbol or company" /></label>

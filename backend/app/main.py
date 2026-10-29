@@ -21,7 +21,7 @@ from . import db, market_calendar as cal, paper, pipeline, providers, universe
 from .config import IST, settings
 from .features import FEATURE_LABELS, adjusted, stock_indicators
 from .modeling import load_active
-from .news_llm import explain_forecast, gather_news
+from .news_llm import explain_forecast, gather_news, market_news
 
 pipeline.setup_logging()
 log = logging.getLogger("imi.api")
@@ -244,6 +244,12 @@ def explain(symbol: str):
         n = gather_news(row["name"], row["symbol"], days=3)
         row = {**row, "catalysts": n["articles"], "announcements": n["announcements"]}
     return _clean({"symbol": row["symbol"], "explanation": explain_forecast(row), "generated_at_ist": datetime.now(IST).isoformat()})
+
+
+@app.get("/api/market-news")
+def market_news_route(hours: int = Query(12, ge=1, le=72), india_only: bool = False):
+    """Market-wide headlines: LiveSquawk public feed + Indian publishers' market RSS, with reliability levels."""
+    return _clean(market_news(hours=hours, india_relevant_only=india_only))
 
 
 @app.get("/api/news/{symbol}")
