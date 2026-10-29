@@ -96,7 +96,7 @@ Requires Docker Desktop (running). From the project folder:
 docker compose up -d --build
 ```
 
-Or double-click **`start_docker.bat`**. Then open **http://localhost:8765** (API docs: http://localhost:8765/docs).
+Or double-click **`start_docker.bat`**. Then open **http://localhost:8090** (API docs: http://localhost:8090/docs).
 
 * One container serves the API **and** the dashboard, and runs the daily jobs itself on NSE trading days
   (08:30 prepare, 09:00 pre-open report, 09:20 post-open update, IST). No Task Scheduler needed — but Docker Desktop

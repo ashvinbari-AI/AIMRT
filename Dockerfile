@@ -1,5 +1,5 @@
 # Indian Market Intelligence AI - single container: API + dashboard + daily scheduler
-# Build:  docker compose up -d --build      Open: http://localhost:8765
+# Build:  docker compose up -d --build      Open: http://localhost:8090
 
 # ---- 1) build the React/TypeScript dashboard
 FROM node:20-slim AS web

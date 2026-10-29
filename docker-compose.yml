@@ -1,5 +1,5 @@
 # One command:  docker compose up -d --build
-# Dashboard + API: http://localhost:8765   (API docs: http://localhost:8765/docs)
+# Dashboard + API: http://localhost:8090   (API docs: http://localhost:8090/docs)
 services:
   imi:
     build: .
@@ -7,7 +7,7 @@ services:
     container_name: imi-ai
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8765:8000"        # local machine only
+      - "127.0.0.1:${IMI_PORT:-8090}:8000"   # local machine only; change with IMI_PORT in .env
     env_file:
       - path: .env                   # your Gemini key etc. (optional; never baked into the image)
         required: false
