@@ -40,7 +40,7 @@ class Settings:
     data_dir: Path = field(default_factory=lambda: Path(os.getenv("IMI_DATA_DIR", str(ROOT / "data"))))
 
     # Universe / liquidity
-    universe_top_n: int = field(default_factory=lambda: _i("UNIVERSE_TOP_N", 200))
+    universe_top_n: int = field(default_factory=lambda: _i("UNIVERSE_TOP_N", 1000))
     min_median_traded_value_cr: float = field(default_factory=lambda: _f("MIN_MEDIAN_TRADED_VALUE_CR", 10.0))
     min_history_days: int = field(default_factory=lambda: _i("MIN_HISTORY_DAYS", 250))
     min_price_inr: float = field(default_factory=lambda: _f("MIN_PRICE_INR", 20.0))

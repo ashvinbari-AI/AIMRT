@@ -27,7 +27,7 @@ A separate **next-session** model (`next_session_close / current_session_close �
 overnight US data, delivery costs) is evaluated independently and never mixed into the same-day report.
 
 ### Engine
-* **Universe**: official NSE `EQUITY_L.csv`, EQ series only → top 200 by 60-session median traded value (≥ ₹10 cr/day,
+* **Universe**: official NSE `EQUITY_L.csv`, EQ series only → all shares by 60-session median traded value (cap 1,000) (≥ ₹10 cr/day,
   price ≥ ₹20, ≤ 3 zero-volume days). Every exclusion is counted with its reason.
 * **Features** (44, all point-in-time): returns 1–20 d, gaps, ranges, SMA/EMA/MACD, RSI, ATR, realised volatility,
   relative volume, traded value, NIFTY 50 / India VIX regime, last S&P 500 / Nasdaq session, cross-sectional ranks;
