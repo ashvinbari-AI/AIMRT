@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Activity, BarChart3, Database, LineChart, ShieldCheck, Wallet } from 'lucide-react';
+import { Activity, CalendarClock, Cpu, Database, History, Settings, Home as HomeIcon, LineChart, ShieldCheck, Table2, Wallet } from 'lucide-react';
 import { api } from './api';
-import { ts } from './format';
+import { hm, PHASE_PLAIN } from './format';
+import Home from './pages/Home';
+import PastResults from './pages/PastResults';
+import HoldIdeas from './pages/HoldIdeas';
+import SystemPage from './pages/SystemPage';
 import Predictions from './pages/Predictions';
 import StockDetail from './pages/StockDetail';
 import Evaluation from './pages/Evaluation';
@@ -11,12 +15,28 @@ import PaperTrading from './pages/PaperTrading';
 import type { ForecastRow } from './types';
 import './style.css';
 
-type Page = 'predictions' | 'stock' | 'evaluation' | 'data' | 'paper';
+type Page = 'home' | 'hold' | 'system' | 'past' | 'predictions' | 'stock' | 'evaluation' | 'data' | 'paper';
 
 function App() {
-  const [page, setPage] = useState<Page>('predictions');
+  // The open tab is kept in the address (#past, #paper …) so a tab can be bookmarked or reloaded.
+  const PAGES: Page[] = ['home', 'hold', 'system', 'past', 'predictions', 'stock', 'evaluation', 'data', 'paper'];
+  const fromHash = (): Page => (PAGES.includes(location.hash.slice(1) as Page) ? (location.hash.slice(1) as Page) : 'home');
+  const [page, setPageState] = useState<Page>(fromHash);
+  const setPage = (p: Page) => { setPageState(p); history.replaceState(null, '', `#${p}`); };
   const [symbol, setSymbol] = useState<string>('');
   const [health, setHealth] = useState<any>(null);
+  const [work, setWork] = useState<{ task: string; message: string; updated_at_ist: string } | null>(null);
+  // Long-running work (backtests, training, evening learning): show the latest step, refreshed every 10 s.
+  useEffect(() => {
+    const poll = () => api('/api/progress').then((r) => {
+      const p = r.progress;
+      const fresh = p?.updated_at_ist && Date.now() - new Date(p.updated_at_ist).getTime() < 20 * 60 * 1000;
+      setWork(p && !p.done && fresh ? p : null);
+    }).catch(() => setWork(null));
+    poll();
+    const t = setInterval(poll, 10000);
+    return () => clearInterval(t);
+  }, []);
   const [tradeFrom, setTradeFrom] = useState<ForecastRow | null>(null);
 
   useEffect(() => {
@@ -28,12 +48,22 @@ function App() {
   const openStock = (s: string) => { setSymbol(s); setPage('stock'); };
   const paperFrom = (r: ForecastRow) => { setTradeFrom(r); setPage('paper'); };
   const tabs: [Page, string, React.ReactNode][] = [
-    ['predictions', 'Daily Predictions', <BarChart3 size={16} />],
-    ['stock', 'Stock Details', <LineChart size={16} />],
-    ['evaluation', 'Model Evaluation', <ShieldCheck size={16} />],
-    ['data', 'Data Status', <Database size={16} />],
-    ['paper', 'Paper Trading', <Wallet size={16} />],
+    ['home', 'Today', <HomeIcon size={16} />],
+    ['hold', 'Hold ideas (1 month)', <CalendarClock size={16} />],
+    ['paper', 'Practice trading', <Wallet size={16} />],
   ];
+  // Less-used pages live in the settings (gear) menu.
+  const menu: [Page, string, React.ReactNode][] = [
+    ['system', 'System: train & learn', <Cpu size={15} />],
+    ['past', 'Past results (backtest)', <History size={15} />],
+    ['evaluation', 'Is it accurate?', <ShieldCheck size={15} />],
+    ['stock', 'Look up a share', <LineChart size={15} />],
+    ['predictions', 'Full table', <Table2 size={15} />],
+    ['data', 'Data health', <Database size={15} />],
+  ];
+  const [menuOpen, setMenuOpen] = useState(false);
+  const inMenu = menu.find(([k]) => k === page);
+  const phase = health?.session_phase as string | undefined;
 
   return (
     <div className="app">
@@ -41,25 +71,43 @@ function App() {
         <div className="brand">
           <div className="brandIcon"><Activity /></div>
           <div>
-            <h1>Indian Market Intelligence AI</h1>
-            <p>NSE same-day close-return forecasts · research &amp; paper trading only · not investment advice</p>
+            <h1>Indian Market Intelligence</h1>
+            <p>Daily forecasts for NSE shares, in plain words · for learning and practice only</p>
           </div>
         </div>
         <div className="status">
           {health ? (
-            <>
-              <span className="dot ok" /> API online · {ts(health.server_time_ist)} · phase <b>{health.session_phase}</b>
-              <br />next target session <b>{health.next_target_session}</b> · Gemini {health.gemini_configured ? 'configured' : 'off'}
-            </>
-          ) : (<><span className="dot bad" /> Backend offline — run start_backend.bat</>)}
+            <><span className={`marketPill ${phase === 'market_open' ? 'live' : ''}`}><span className="dot ok" />{PHASE_PLAIN[phase ?? ''] ?? phase}</span>
+              <small>{hm(health.server_time_ist)} IST</small></>
+          ) : (<span className="marketPill"><span className="dot bad" />App backend is not running. Start it with start_backend.bat</span>)}
         </div>
       </header>
+      {work && <div className="workBar"><span className="spinDot" /> <b>Working: {work.task}</b> · {work.message}
+        <small> (updated {hm(work.updated_at_ist)})</small></div>}
       <nav>
         {tabs.map(([k, label, icon]) => (
           <button key={k} className={page === k ? 'tab active' : 'tab'} onClick={() => setPage(k)}>{icon}{label}</button>
         ))}
+        {inMenu && <button className="tab active">{inMenu[2]}{inMenu[1]}</button>}
+        <span className="navSpacer" />
+        <div className="gearWrap">
+          <button className={menuOpen ? 'tab gear on' : 'tab gear'} onClick={() => setMenuOpen(!menuOpen)} aria-label="More pages and settings">
+            <Settings size={18} /><span className="gearText">More</span></button>
+          {menuOpen && <>
+            <div className="menuBackdrop" onClick={() => setMenuOpen(false)} />
+            <div className="gearMenu">
+              {menu.map(([k, label, icon]) => (
+                <button key={k} className={page === k ? 'menuItem on' : 'menuItem'} onClick={() => { setPage(k); setMenuOpen(false); }}>
+                  {icon}{label}</button>))}
+            </div>
+          </>}
+        </div>
       </nav>
       <main>
+        {page === 'system' && <SystemPage />}
+        {page === 'hold' && <HoldIdeas />}
+        {page === 'past' && <PastResults />}
+        {page === 'home' && <Home phase={phase} onOpenStock={openStock} onPaper={paperFrom} onSystem={() => setPage('system')} />}
         {page === 'predictions' && <Predictions onOpenStock={openStock} onPaper={paperFrom} />}
         {page === 'stock' && <StockDetail symbol={symbol} onSymbol={setSymbol} />}
         {page === 'evaluation' && <Evaluation />}
@@ -67,8 +115,8 @@ function App() {
         {page === 'paper' && <PaperTrading prefill={tradeFrom} onConsumed={() => setTradeFrom(null)} />}
       </main>
       <footer>
-        Forecasts are statistical estimates from unofficial free data (Yahoo Finance via yfinance). They can be wrong,
-        are not guaranteed, and must not be used as the sole basis for any trade. No real orders are ever placed.
+        Forecasts are computer estimates built from free, unofficial price data (Yahoo Finance). They are often wrong.
+        Do not use them alone to buy or sell. This app never places real orders.
       </footer>
     </div>
   );

@@ -1,6 +1,6 @@
 """Integration: train on synthetic data, generate reports with Gemini disabled, verify schemas and data-quality flags."""
 import json
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import pandas as pd
 import pytest

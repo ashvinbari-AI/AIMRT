@@ -6,7 +6,7 @@ module to place live orders. All paper orders are local records only.
 from pathlib import Path
 from datetime import datetime, time as dtime, timedelta
 from zoneinfo import ZoneInfo
-import json, math, os, uuid
+import json, math, os
 import numpy as np
 import pandas as pd
 import yfinance as yf

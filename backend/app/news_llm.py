@@ -17,6 +17,12 @@ import requests
 
 from .config import IST, gemini_key, redact, settings
 
+
+def safe_url(u) -> str:
+    """Only http(s) links from external feeds are kept; anything else (javascript:, data:, ...) becomes ''."""
+    u = str(u or "").strip()
+    return u if re.match(r"^https?://", u, re.IGNORECASE) else ""
+
 log = logging.getLogger("imi.news")
 
 
@@ -160,7 +166,7 @@ def news_for_stock(name: str, symbol: str, before: datetime | None = None, max_a
                 continue  # e.g. a foreign company with the same name
             if _about_other_company(title, terms, own_full, look_alikes):
                 continue  # e.g. "Reliance Power" when looking for Reliance Industries
-            out.append({"title": title[:300], "url": str(getattr(e, "link", "")), "published_ist": pub.isoformat(),
+            out.append({"title": title[:300], "url": safe_url(getattr(e, "link", "")), "published_ist": pub.isoformat(),
                         "source": src, "trusted_source": trusted,
                         "retrieved_via": "Google News RSS (verify on the publisher / NSE filings)"})
     out.sort(key=lambda x: x["published_ist"], reverse=True)
@@ -193,7 +199,7 @@ def nse_announcements(symbol: str, before: datetime | None = None, days: int = 7
         if pub > before or pub < before - timedelta(days=days):
             continue
         out.append({"title": str(a.get("desc", ""))[:200], "details": str(a.get("attchmntText", "") or "")[:600],
-                    "url": a.get("attchmntFile") or "", "published_ist": pub.isoformat(),
+                    "url": safe_url(a.get("attchmntFile")), "published_ist": pub.isoformat(),
                     "source": "NSE corporate announcement (official)", "trusted_source": True})
     out.sort(key=lambda x: x["published_ist"], reverse=True)
     return out[:max_items]
@@ -290,7 +296,7 @@ def _rss(name: str, url: str, timeout: int = 12) -> list[dict]:
             pub = parsedate_to_datetime(getattr(e, "published", "")).astimezone(IST)
         except Exception:
             continue
-        out.append({"title": str(getattr(e, "title", "")).strip()[:300], "url": str(getattr(e, "link", "")),
+        out.append({"title": str(getattr(e, "title", "")).strip()[:300], "url": safe_url(getattr(e, "link", "")),
                     "published_ist": pub.isoformat(), "source": name, "trusted_source": True,
                     "retrieved_via": "publisher RSS feed"})
     return out

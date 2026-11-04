@@ -9,6 +9,7 @@ export default function PaperTrading({ prefill, onConsumed }: { prefill: Forecas
   const [form, setForm] = useState({ ticker: '', symbol: '', entry: '', stop: '', target: '' });
   const [src, setSrc] = useState<ForecastRow | null>(null);
   const [sizing, setSizing] = useState<any>(null);
+  const [check, setCheck] = useState<{ pass: boolean; checks: { rule: string; ok: boolean; detail: string }[] } | null>(null);
   const load = () => api('/api/paper/journal').then(setJ).catch((e) => setError(e.message));
   useEffect(() => { load(); }, []);
 
@@ -24,9 +25,14 @@ export default function PaperTrading({ prefill, onConsumed }: { prefill: Forecas
   }, [prefill]);
 
   async function size() {
-    setError(''); setSizing(null);
-    try { setSizing(await post('/api/paper/size', { entry_price: Number(form.entry), stop_loss: Number(form.stop) })); }
-    catch (e: any) { setError(e.message); }
+    setError(''); setSizing(null); setCheck(null);
+    try {
+      const sz = await post('/api/paper/size', { entry_price: Number(form.entry), stop_loss: Number(form.stop) });
+      setSizing(sz);
+      // Risk checklist for exactly this trade (same rules the server enforces on approval).
+      setCheck(await post('/api/paper/check', { ticker: form.ticker, entry_price: Number(form.entry), stop_loss: Number(form.stop),
+        target_price: form.target ? Number(form.target) : null, quantity: sz.quantity }));
+    } catch (e: any) { setError(e.message); }
   }
 
   async function approve() {
@@ -58,6 +64,21 @@ export default function PaperTrading({ prefill, onConsumed }: { prefill: Forecas
   const a = j?.account;
   return (
     <section>
+      <details className="panel help" open={!j?.trades?.length}>
+        <summary><b>What is practice trading and how do I use it?</b></summary>
+        <p>Practice trading is <b>pretend trading with pretend money</b> (₹10,000 to start). Nothing is sent to any broker and no real money
+          is used. You learn, and you find out honestly whether following the forecasts makes money. <b>Only think about real money
+          if this practice account made money over at least 2–3 months.</b></p>
+        <ol>
+          <li>After 09:20, open <b>Today</b>, click a share in the <b>Gain</b> list, then click <b>“Practice trade (no real money)”</b>.</li>
+          <li>Check the boxes below: <b>Share code</b> and <b>Buy price</b> (use the current market price) are filled in for you.
+            <b>Stop-loss</b> is the price where you sell to stop a loss.</li>
+          <li>Click <b>“Calculate size”</b>. The app tells you how many shares to buy so you never lose more than about 1% of your money on one trade.</li>
+          <li>Click <b>“Approve PAPER entry”</b>.</li>
+          <li>Before 3:30 pm, click <b>“Close…”</b> in the journal and type the share's current price.</li>
+          <li>Your profit or loss <b>after brokerage and taxes</b> appears in the journal and in <b>“Net simulated P&amp;L”</b> at the top.</li>
+        </ol>
+      </details>
       <div className="notice warn">Paper trading only — this app never sends broker orders. Gaps, slippage and missing data can cause losses larger than the planned ₹ risk.</div>
       {error && <div className="notice bad">{error}</div>}
       {a && <div className="cards">
@@ -73,10 +94,10 @@ export default function PaperTrading({ prefill, onConsumed }: { prefill: Forecas
           90% interval {pct(src.interval_low_pct)}…{pct(src.interval_high_pct)}, model {src.model_version}. Entry prefilled from the
           {src.latest_price ? ` latest observed price (${ts(src.latest_price_ts_ist)})` : ' previous close — no live price observed; edit it'}; stop prefilled at half the lower interval bound.</p>}
         <div className="formRow">
-          <label>Ticker<input value={form.ticker} onChange={(e) => setForm({ ...form, ticker: e.target.value.toUpperCase(), symbol: e.target.value.toUpperCase().replace('.NS', '') })} placeholder="RELIANCE.NS" /></label>
-          <label>Entry ₹<input value={form.entry} onChange={(e) => setForm({ ...form, entry: e.target.value })} /></label>
-          <label>Stop ₹<input value={form.stop} onChange={(e) => setForm({ ...form, stop: e.target.value })} /></label>
-          <label>Target ₹ (optional, default 2R)<input value={form.target} onChange={(e) => setForm({ ...form, target: e.target.value })} /></label>
+          <label>Share code (Ticker)<input value={form.ticker} onChange={(e) => setForm({ ...form, ticker: e.target.value.toUpperCase(), symbol: e.target.value.toUpperCase().replace('.NS', '') })} placeholder="RELIANCE.NS" /></label>
+          <label>Buy price ₹<input value={form.entry} onChange={(e) => setForm({ ...form, entry: e.target.value })} /></label>
+          <label>Stop-loss ₹ (sell if it falls to)<input value={form.stop} onChange={(e) => setForm({ ...form, stop: e.target.value })} /></label>
+          <label>Target ₹ (sell for profit; optional)<input value={form.target} onChange={(e) => setForm({ ...form, target: e.target.value })} /></label>
           <button onClick={size} disabled={!form.ticker || !form.entry || !form.stop}>Calculate size</button>
         </div>
         {sizing && <div className="sizing">
@@ -85,7 +106,12 @@ export default function PaperTrading({ prefill, onConsumed }: { prefill: Forecas
           {sizing.estimated_costs_at_stop && <p className="small muted">Estimated round-trip costs at stop {inr(sizing.estimated_costs_at_stop.total_estimated_cost)}
             (brokerage {inr(sizing.estimated_costs_at_stop.brokerage_estimate)}, STT {inr(sizing.estimated_costs_at_stop.stt_estimate)}, slippage {inr(sizing.estimated_costs_at_stop.slippage_estimate)}). {sizing.estimated_costs_at_stop.disclaimer}</p>}
           {sizing.reason_if_zero && <p className="neg">{sizing.reason_if_zero}</p>}
-          <button onClick={approve} disabled={!sizing.quantity}>Approve PAPER entry…</button>
+          {check && <div className={`riskBox ${check.pass ? 'pass' : 'block'}`}>
+            <b>{check.pass ? '✅ Risk check: PASS. This trade follows every rule.' : '❌ Risk check: BLOCKED. Fix the red items first.'}</b>
+            <ul>{check.checks.map((c) => <li key={c.rule} className={c.ok ? '' : 'bad'}>{c.ok ? '✅' : '❌'} <b>{c.rule}</b>
+              <small className="sub">{c.detail}</small></li>)}</ul>
+          </div>}
+          <button onClick={approve} disabled={!sizing.quantity || (check != null && !check.pass)}>Approve PAPER entry…</button>
         </div>}
       </div>
       <div className="panel">

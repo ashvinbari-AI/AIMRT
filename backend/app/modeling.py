@@ -41,6 +41,9 @@ STATUS_TEXT = {
                                     "earn a positive open-to-close return after estimated costs.",
     "experimental_no_demonstrated_edge": "Out-of-sample evaluation did not beat the unconditional baseline.",
     "insufficient_evidence": "Too few out-of-sample forecasts to judge.",
+    "tradeable": "Rank IC above 0.03 in at least 80% of walk-forward quarters, top decile beat the average share, and "
+                 "the top-10 earned a positive return after estimated costs, both in the daily-bar backtest and re-priced with real "
+                 "intraday entry prices over the last ~55 sessions.",
 }
 
 
@@ -142,7 +145,9 @@ def _num(v):
 
 
 def _linear_clf():
-    return make_pipeline(SimpleImputer(strategy="median"), StandardScaler(),
+    # keep_empty_features: an all-missing column (e.g. a data source down) must keep its position, or the
+    # per-feature explanations in contributions() would be attributed to the wrong feature names.
+    return make_pipeline(SimpleImputer(strategy="median", keep_empty_features=True), StandardScaler(),
                          LogisticRegression(C=0.05, max_iter=2000))
 
 
@@ -157,9 +162,16 @@ def _make(model_type: str):
 
 
 def fit_model(train: pd.DataFrame, mode: str, model_type: str, calib_frac: float = 0.2,
-              coverage: float | None = None, y_override: pd.Series | None = None) -> FittedModel:
+              coverage: float | None = None, y_override: pd.Series | None = None,
+              features: list[str] | None = None) -> FittedModel:
     coverage = coverage or settings.interval_coverage
-    feats = FEATURE_SETS[mode]
+    feats = list(features) if features else FEATURE_SETS[mode]
+    # A feature with no data at all in the training window (e.g. a data source not downloaded yet) carries no
+    # information and breaks histogram binning: drop it and record that it was dropped.
+    empty = [f for f in feats if train[f].isna().all()]
+    if empty:
+        log.warning("fit_model %s/%s: dropping %d features with no training data: %s", mode, model_type, len(empty), empty[:10])
+        feats = [f for f in feats if f not in empty]
     dates = _dates(train)
     cut = dates[int(len(dates) * (1 - calib_frac))]
     fit_part = train[train.index.get_level_values("date") < cut]
@@ -189,8 +201,8 @@ def fit_model(train: pd.DataFrame, mode: str, model_type: str, calib_frac: float
     a = (1 - coverage) / 2
     m.resid_q = (float(np.nanquantile(z_res, a)), float(np.nanquantile(z_res, 1 - a)))
     m.calib_stats = {"calibration_start": str(pd.Timestamp(cut).date()), "calibration_rows": int(len(cal_part)),
-                     "fit_rows": int(len(fit_part)), "coverage_target": coverage}
-    h = hashlib.sha1(json.dumps([mode, model_type, m.train_start, m.train_end, m.n_rows]).encode()).hexdigest()[:6]
+                     "fit_rows": int(len(fit_part)), "coverage_target": coverage, "dropped_empty_features": empty}
+    h = hashlib.sha1(json.dumps([mode, model_type, m.train_start, m.train_end, m.n_rows]).encode(), usedforsecurity=False).hexdigest()[:6]
     m.version = f"{mode}-{model_type}-{m.train_end.replace('-', '')}-{h}"
     return m
 

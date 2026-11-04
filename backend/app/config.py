@@ -49,6 +49,9 @@ class Settings:
     # Model / evaluation
     top_k: int = field(default_factory=lambda: _i("REPORT_TOP_K", 20))
     model_max_age_days: int = field(default_factory=lambda: _i("MODEL_MAX_AGE_DAYS", 7))
+    # v3 = relative-return model with events, global cues, sectors, delivery and F&O (see app/model_v3.py);
+    # v2 = the earlier technical-only model.
+    model_engine: str = field(default_factory=lambda: os.getenv("MODEL_ENGINE", "v3"))
     wf_min_train_days: int = field(default_factory=lambda: _i("WF_MIN_TRAIN_DAYS", 500))
     wf_step_days: int = field(default_factory=lambda: _i("WF_STEP_DAYS", 63))
     holdout_days: int = field(default_factory=lambda: _i("HOLDOUT_DAYS", 126))
@@ -63,6 +66,10 @@ class Settings:
     risk_per_trade_pct: float = field(default_factory=lambda: _f("RISK_PER_TRADE_PCT", 1.0))
     max_open_positions: int = field(default_factory=lambda: _i("MAX_OPEN_PAPER_POSITIONS", 2))
     daily_loss_limit_inr: float = field(default_factory=lambda: _f("DAILY_LOSS_LIMIT_INR", 200))
+    # Risk checks before every practice trade (app/paper.py risk_checks).
+    max_trades_per_day: int = field(default_factory=lambda: _i("MAX_TRADES_PER_DAY", 10))          # one hold-ideas basket
+    max_position_pct: float = field(default_factory=lambda: _f("MAX_POSITION_PCT", 20.0))           # of capital, per share
+    min_reward_risk: float = field(default_factory=lambda: _f("MIN_REWARD_RISK", 1.0))              # target gain / stop loss
     slippage_bps: float = field(default_factory=lambda: _f("SIM_SLIPPAGE_BPS", 5))
 
     # Gemini (optional; explanations only)

@@ -48,6 +48,27 @@ overnight US data, delivery costs) is evaluated independently and never mixed in
   `validated_weak_edge` (forecast skill **and** positive net top-k open→close return in walk-forward and holdout) ·
   `forecast_skill_not_tradeable` · `experimental_no_demonstrated_edge` · `insufficient_evidence`.
 
+### Model v3 (default since Oct 2026; `MODEL_ENGINE=v2` restores the model above)
+Each strategy was added one at a time and kept only if the walk-forward backtest improved
+(`python backend/backtest.py --list`; results in `data/backtests/research/`).
+
+| Kept | What it adds | Module |
+|---|---|---|
+| S1 relative target | ranks "beat the average share?" instead of "go up?"; features ranked per day | `app/signals/relative.py` |
+| S2 NSE events | results timing (overnight / previous day / due), order wins, rating changes, regulatory actions, M&A | `app/signals/events.py` |
+| S3 global cues | S&P 500, Nasdaq, crude, USD/INR, US 10y, gold, copper, silver; a NIFTY direction model; each share's beta to each cue | `app/signals/global_cues.py` |
+| S4 sectors | sector 1/5-day strength, share vs sector, sector rank, breadth | `app/signals/sectors.py` |
+| S5 money flow | delivery %, delivery vs its average, high-delivery buying, trade-count spike | `app/signals/flow.py` |
+| S6 F&O | futures OI change, build-up type, put-call ratio | `app/signals/fno.py` |
+| S8 post-open | the same model at 09:20, predicting open→close | `app/model_v3.py` |
+| S9 probability | separate GBM for P(close > previous close), Platt-calibrated | `app/model_v3.py` |
+| S10 trade filter | `tradeable` column + `tradeable_summary` (only if model status is `tradeable`) | `app/trade_filter.py` |
+
+New report columns: `expected_relative_pct`, `market_expected_pct`, `direction`, `sector`, `events`,
+`passes_trade_filter`, `tradeable`, `trade_signals`. Existing columns are unchanged.
+Free NSE history (no login): `python backend/fetch_history.py events|delivery|fno` (daily refresh is automatic).
+Daily accuracy: `python backend/evaluate.py --all` → `data/reports/accuracy_history.csv` (also run by `prepare`).
+
 ---
 
 ## Install (Windows 10/11, PowerShell)
@@ -81,7 +102,18 @@ default so scheduled runs make no API calls; the dashboard's "Explain" button ca
 
 ## Start
 
-Two windows:
+One command starts everything (Ctrl+C stops it):
+
+```powershell
+python start_all.py              # add --no-browser to skip opening the dashboard
+```
+
+It builds the dashboard, serves it with the API on http://127.0.0.1:8000, runs the daily schedule while it is open
+(08:30 data, 09:00 forecast, 09:20 update, 19:00 learning; `ENABLE_SCHEDULER=true` in `.env`), and prints a link with a
+per-run secret key for a phone on the same Wi-Fi. Weekly training and evening learning can also be started from the
+dashboard: More → System: train & learn. Developer mode with live reload: `python start_all.py --dev` (port 5173).
+
+Or two windows (developer mode):
 
 ```powershell
 .\start_backend.bat      # API on http://127.0.0.1:8000  (docs: /docs)
@@ -169,13 +201,39 @@ one-session shift, point-in-time audit, truncation look-ahead (and detection of 
 screen, chronological folds and holdout, learning a planted signal while a shuffled control shows none, calibration and
 interval coverage, report CSV/JSON schema, stale-symbol and stale-benchmark flags, post-open bar-timestamp rules,
 weekend/holiday skips, outcome filling, cost model, sizing, approval/limits and journal persistence, and API validation.
+Model v3 tests add: no look-ahead in the new features, the walk-forward embargo for multi-day targets, scorecard and
+swing simulation, mistake diagnosis, health check, backtest view, hold-ideas reasons, target-vs-stop replay, risk
+checklist, A/B test, and the security fixes below.
+
+Quality and security checks (dev tools in `backend/requirements-dev.txt`):
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend\tests -q --cov=backend\app   # unit tests + coverage
+.\.venv\Scripts\python.exe -m ruff check backend --select F,E9,B,PLE --ignore B008,E501,B905
+.\.venv\Scripts\python.exe -m bandit -q -r backend\app -ll             # Python security scan
+.\.venv\Scripts\python.exe -m pip_audit -r backend\requirements.txt     # known-vulnerable libraries
+cd frontend; npm audit --omit=dev
+.\.venv\Scripts\python.exe backend\abtest.py --decisions                # A/B: is each model change real or luck?
+```
+
+Security measures: phone mode (`start_all.py --phone`) requires a per-run secret key for every request that does not come
+from this PC; news links are restricted to http(s); Excel exports neutralise formula-like text; symbols and dates in URLs
+are validated; API keys stay in `.env` (git-ignored) and are never returned by the API.
 
 ## Data sources and limitations
 * **Prices**: Yahoo Finance via `yfinance` — unofficial, best-effort, may be delayed, revised or rate-limited; not
   licensed for redistribution. Daily candles for history; 5-minute bars (delayed) for the opening price and latest price.
-* **No pre-open order-book data** (NSE indicative open is not available from a free authorised source), no sector,
-  fundamental or historical news features. News headlines (Google News RSS, published before the forecast time) are
-  attached as evidence to verify, not used by the model.
+* **Yahoo's daily Open is often not a traded price.** On the post-open model's top picks it was 0.3% below the
+  first 5-minute bar on average (55 sessions checked), so any open-to-close backtest on daily bars overstates returns:
+  the post-open top-10 showed +0.45%/day on daily bars but +0.12% on real 09:15 prices. Model v3 therefore only
+  reports `tradeable` if the recent picks are also profitable when re-priced with real 5-minute bars.
+* **No pre-open order-book data** (NSE indicative open is not available from a free authorised source), no
+  fundamental (profit/revenue) features, and no historical news. News headlines (Google News RSS, published before the
+  forecast time) are attached as evidence to verify, not used by the model.
+* **Not backtestable (no free history)**: GIFT Nifty, FII/DII daily flows, bulk/block deals, first-5-minute volume
+  (Yahoo keeps 60 days of 5-minute bars), news sentiment.
+* NSE data (announcements, results, delivery, F&O bhavcopies, index lists) comes from NSE's public website and
+  archives without login; it is unofficial for this use and NSE may block or change these endpoints.
 * **Survivorship bias**: the universe is today's liquid stocks applied to history; delisted names are missing. A
   point-in-time traded-value filter is applied during training to reduce, not remove, this bias.
 * Costs (brokerage, STT, exchange, SEBI, stamp, GST, slippage) are estimates; verify against your broker's contract note.

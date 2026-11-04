@@ -14,7 +14,9 @@ os.environ.update({
     "IMI_DATA_DIR": str(TMP), "GEMINI_DISABLED": "1", "WF_MIN_TRAIN_DAYS": "200", "WF_STEP_DAYS": "60",
     "HOLDOUT_DAYS": "80", "REPORT_TOP_K": "5", "MIN_MEDIAN_TRADED_VALUE_CR": "1", "MIN_HISTORY_DAYS": "250",
     "SIM_CAPITAL": "10000", "RISK_PER_TRADE_PCT": "1.0", "MAX_OPEN_PAPER_POSITIONS": "2", "DAILY_LOSS_LIMIT_INR": "200",
-    "SIM_SLIPPAGE_BPS": "5", "MODEL_MAX_AGE_DAYS": "3650",
+    "SIM_SLIPPAGE_BPS": "5", "MODEL_MAX_AGE_DAYS": "3650", "MAX_POSITION_PCT": "100",
+    # Legacy tests exercise the v2 engine; tests/test_v3.py covers v3 explicitly. No NSE/Yahoo calls in tests.
+    "MODEL_ENGINE": "v2", "NSE_OFFLINE": "1",
 })
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 

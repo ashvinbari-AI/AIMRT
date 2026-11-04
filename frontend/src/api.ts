@@ -1,5 +1,17 @@
+// Phone mode: start_all.py --phone prints a link with ?token=...; keep that key and send it with every API call.
+const KEY = 'imi_token';
+(() => {
+  const t = new URLSearchParams(location.search).get('token');
+  if (t) { localStorage.setItem(KEY, t); history.replaceState(null, '', location.pathname + location.hash); }
+})();
+const token = () => localStorage.getItem(KEY) || '';
+
+/** For plain links (e.g. the Excel download), which cannot send headers. */
+export const withToken = (url: string) => (token() ? `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token())}` : url);
+
 export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {
-  const r = await fetch(path, { ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } });
+  const auth: Record<string, string> = token() ? { 'X-IMI-Token': token() } : {};
+  const r = await fetch(path, { ...options, headers: { 'Content-Type': 'application/json', ...auth, ...(options.headers || {}) } });
   const text = await r.text();
   let body: any = null;
   try { body = text ? JSON.parse(text) : null; } catch { body = text; }

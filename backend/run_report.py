@@ -2,6 +2,7 @@
 
     python backend/run_report.py prepare            # holidays, liquid universe (weekly), daily data, outcomes
     python backend/run_report.py train              # walk-forward evaluation + production models
+    python backend/run_report.py learn              # evening: grade today, health check, refit on today's data
     python backend/run_report.py preopen [--scheduled] [--no-refresh] [--no-news]
     python backend/run_report.py postopen [--scheduled]
     python backend/run_report.py auto               # prepare (+ train if stale) then the right report for the time
@@ -21,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app import db, market_calendar as cal, pipeline  # noqa: E402
-from app.config import IST, settings  # noqa: E402
+from app.config import IST  # noqa: E402
 
 
 def _print(obj):
@@ -29,10 +30,7 @@ def _print(obj):
 
 
 def _model_stale(mode: str) -> bool:
-    r = db.one("SELECT trained_at_ist FROM model_runs WHERE horizon=? AND is_active=1", (mode,))
-    if not r:
-        return True
-    return (datetime.now(IST) - datetime.fromisoformat(r["trained_at_ist"])).days > settings.model_max_age_days
+    return pipeline.model_stale(mode)
 
 
 def main(argv: list[str]) -> int:
@@ -47,8 +45,12 @@ def main(argv: list[str]) -> int:
                 out["train"] = pipeline.train(progress=print)
             _print(out)
             return 0
-        if cmd == "train":
-            _print(pipeline.train(progress=print))
+        if cmd in ("train", "learn"):
+            from app import progress
+            task = "Training" if cmd == "train" else "Evening learning"
+            say = progress.printer(task)
+            _print(pipeline.train(progress=say) if cmd == "train" else pipeline.evening_learn(progress=say))
+            progress.report(task, "finished", done=True)
             return 0
         if cmd in ("preopen", "postopen"):
             rep = pipeline.generate_report(cmd, refresh="--no-refresh" not in flags, scheduled=scheduled,

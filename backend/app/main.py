@@ -5,6 +5,7 @@ API keys stay server-side; no route returns secrets. Paper-trading routes never 
 from __future__ import annotations
 
 import json
+import os
 import logging
 import re
 from datetime import datetime
@@ -31,6 +32,23 @@ app = FastAPI(title="Indian Market Intelligence AI", version="2.0.0",
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["*"])
 SYMBOL_RE = re.compile(r"^[A-Za-z0-9&_\-^.]{1,30}$")
+LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+@app.middleware("http")
+async def lan_token_guard(request: Request, call_next):
+    """Phone mode (start_all.py --phone) opens the app to the home Wi-Fi. Then IMI_LAN_TOKEN is set, and every /api
+    call that does not come from this PC must carry that secret (header X-IMI-Token or ?token=), so other devices on
+    the network cannot read the journal, start training or place practice trades. This PC itself never needs it."""
+    import hmac
+    token = os.getenv("IMI_LAN_TOKEN", "")
+    host = request.client.host if request.client else ""
+    if token and request.url.path.startswith("/api") and host not in LOCAL_HOSTS:
+        given = request.headers.get("x-imi-token") or request.query_params.get("token") or ""
+        if not hmac.compare_digest(given, token):
+            return JSONResponse({"detail": "Open the app with the link printed by start_all.py --phone (it contains the key)."},
+                                status_code=401)
+    return await call_next(request)
 
 
 @app.on_event("startup")
@@ -168,6 +186,191 @@ def report_export(fmt: Literal["csv", "json"]):
     return FileResponse(p, filename=p.name, media_type="text/csv" if fmt == "csv" else "application/json")
 
 
+@app.get("/api/backtest/daily")
+def backtest_daily(mode: Literal["preopen", "postopen"] = "preopen"):
+    """Walk-forward backtest, one row per past session: predicted up/down, how many were right, top-10 result."""
+    from . import backtest_view
+    return _clean(backtest_view.daily(mode))
+
+
+@app.get("/api/backtest/day/{day}")
+def backtest_day(day: str, mode: Literal["preopen", "postopen"] = "preopen"):
+    from . import backtest_view
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        raise HTTPException(400, "day must be YYYY-MM-DD")
+    return _clean(backtest_view.day_detail(mode, day))
+
+
+def _excel_safe(df: pd.DataFrame) -> pd.DataFrame:
+    """Text that starts with = + - @ (or a tab/CR) would run as a formula when the file is opened in Excel; news titles come
+    from outside sources, so such cells are prefixed with an apostrophe to make Excel treat them as plain text."""
+    def fix(v):
+        return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+    out = df.copy()
+    for c in out.columns:
+        if out[c].dtype == object:
+            out[c] = out[c].map(fix)
+    return out
+
+
+@app.get("/api/export/excel")
+def export_excel():
+    """Today's forecast as an Excel workbook: Gain list, Down list, Hold ideas (20 days) and a read-me sheet."""
+    import io
+    from fastapi.responses import StreamingResponse
+    from . import swing_model
+    rep = _read_json(settings.reports_dir / "latest_morning_gainer_report.json")
+    if not rep or not rep.get("rows"):
+        raise HTTPException(404, "No forecast yet")
+    cols = {"rank": "Rank", "symbol": "Symbol", "name": "Company", "sector": "Sector", "previous_close": "Previous close (Rs)",
+            "expected_close": "Expected close (Rs)", "expected_return_pct": "Expected change %",
+            "expected_relative_pct": "vs average share %", "expected_close_low": "Could be as low as (Rs)",
+            "expected_close_high": "Could be as high as (Rs)", "prob_positive": "Chance of closing higher",
+            "data_confidence": "Data quality", "main_factors_text": "Why (model factors)", "catalyst_summary": "News / events"}
+    R = pd.DataFrame(rep["rows"])
+    R = R[R["rank"].notna()]
+    R["events"] = R.get("events", pd.Series([[]] * len(R))).apply(lambda e: "; ".join(e) if isinstance(e, list) else "")
+    T = R[[c for c in cols if c in R]].rename(columns=cols)
+    gain = T[R["expected_return_pct"] > 0].sort_values("Expected change %", ascending=False)
+    down = T[R["expected_return_pct"] <= 0].sort_values("Expected change %")
+    s = swing_model.latest()
+    hold = pd.DataFrame(s.get("rows", []))
+    if not hold.empty:
+        hold["helped_by"] = hold["helped_by"].apply(lambda v: "; ".join(v or []))
+        hold["held_back_by"] = hold["held_back_by"].apply(lambda v: "; ".join(v or []))
+        hold = hold[[c for c in ["rank", "symbol", "name", "sector", "price", "expected_price", "expected_change_inr",
+                                 "expected_pct", "low_price", "high_price", "rank_group", "past_win_rate", "helped_by",
+                                 "held_back_by"] if c in hold]].rename(columns={
+            "rank": "Rank", "symbol": "Symbol", "name": "Company", "sector": "Sector", "price": "Buy near (Rs)",
+            "expected_price": f"Expected after {s.get('hold_sessions', 20)} trading days (Rs)",
+            "expected_change_inr": "Expected change per share (Rs)", "expected_pct": "Expected change %",
+            "low_price": "Could be as low as (Rs)", "high_price": "Could be as high as (Rs)", "rank_group": "Rank group",
+            "past_win_rate": "Won this often in 2-year test", "helped_by": "Why (for)", "held_back_by": "Why (against)"})
+    sim = ((s.get("evaluation") or {}).get("simulation") or {})
+    readme = pd.DataFrame({"Read me": [
+        f"Forecast for {rep['target_session']} ({rep['mode']}), made {rep['generated_at_ist'][:16]} IST.",
+        f"Model status: {rep['model'].get('status')}. In 2 years of testing, buying the daily top picks lost money after costs.",
+        f"Hold ideas: buy near the close on {s.get('buy_day', '-')}, sell at the close on {s.get('sell_day', '-')}.",
+        f"Hold ideas 2-year test: {sim.get('avg_per_hold_pct', 0):+.2f}% per 20-day hold after costs; about half of single "
+        "shares lost money. Split money over 10 shares.",
+        "These are statistical estimates, often wrong, and not investment advice."]})
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as xw:
+        for name, df in (("Gain", gain), ("Down", down), ("Hold ideas (20 days)", hold), ("Read me", readme)):
+            _excel_safe(df).to_excel(xw, sheet_name=name, index=False)
+            ws = xw.sheets[name]
+            ws.freeze_panes = "A2"
+            for col in ws.columns:   # readable column widths
+                width = max(len(str(c.value)) if c.value is not None else 0 for c in col[:200])
+                ws.column_dimensions[col[0].column_letter].width = min(max(10, width + 2), 60)
+    buf.seek(0)
+    fname = f"forecast_{rep['target_session']}.xlsx"
+    return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@app.get("/api/swing/latest")
+def swing_latest():
+    """Hold ideas: buy at today's close, hold 20 sessions (app/swing_model.py)."""
+    from . import swing_model
+    return _clean(swing_model.latest())
+
+
+@app.get("/api/progress")
+def progress_status():
+    """Latest step of any long-running work (CLI backtests/training or background jobs) for the header."""
+    from . import progress
+    return {"progress": progress.current(),
+            "running_jobs": db.rows("SELECT kind, message, started_at_ist FROM jobs WHERE status='running'")}
+
+
+@app.get("/api/model/health")
+def model_health_status():
+    """Live health check (last 20 graded days vs floors) and the evening learning log."""
+    from . import model_health
+    model_health.check_all()
+    return _clean(model_health._read())
+
+
+@app.get("/api/accuracy/history")
+def accuracy_history():
+    """Live track record: one row per graded report (data/reports/accuracy_history.csv)."""
+    from .accuracy import HISTORY
+    if not HISTORY.exists():
+        return {"rows": []}
+    return _clean({"rows": pd.read_csv(HISTORY).replace({np.nan: None}).to_dict("records")})
+
+
+_score_cache: dict = {}
+_score_lock = __import__("threading").Lock()
+
+
+@app.get("/api/report/scorecard")
+def report_scorecard(mode: Literal["any", "preopen", "postopen"] = "any", refresh: bool = False):
+    """How the latest forecast is doing so far: each share's live price vs its previous close.
+    Provisional until the close; cached for 5 minutes because it downloads ~800 tickers."""
+    p = settings.reports_dir / ("latest_morning_gainer_report.json" if mode == "any" else f"latest_{mode}_report.json")
+    rep = _read_json(p)
+    if not rep or not rep.get("rows"):
+        return {"status": "none", "message": "No forecast yet."}
+    now = datetime.now(IST)
+    today = now.date().isoformat()
+    if rep["target_session"] > today or (rep["target_session"] == today
+                                         and cal.session_phase(now) in ("before_preopen", "preopen_session")):
+        return {"status": "not_started", "message": f"The market has not opened yet for {rep['target_session']}."}
+    if rep["target_session"] < today:
+        return {"status": "old", "message": f"This forecast was for {rep['target_session']}. Make a new forecast for today."}
+    with _score_lock:
+        hit = _score_cache.get(rep["id"])
+        if hit and not refresh and (now - hit[0]).total_seconds() < 300:
+            return hit[1]
+        tickers = [r["yahoo_symbol"] for r in rep["rows"]]
+        snap = providers.fetch_intraday_snapshot(tickers + ["^NSEI"], as_of=now)
+        from_open_mode = rep.get("mode") == "postopen"
+        rows, ranked = [], []
+        for r in rep["rows"]:
+            s = snap.get(r["yahoo_symbol"]) or {}
+            price = s.get("latest_price")
+            if price is None or not r.get("previous_close"):
+                continue
+            act = (price / r["previous_close"] - 1) * 100
+            # Grade each forecast on its own basis: post-open forecasts predict the move from today's open.
+            opn = r.get("opening_price") or s.get("open_price")
+            from_open = from_open_mode and r.get("expected_return_from_open_pct") is not None and opn
+            pred = r["expected_return_from_open_pct"] if from_open else r["expected_return_pct"]
+            move = (price / opn - 1) * 100 if from_open else act
+            rec = {"symbol": r["symbol"], "yahoo_symbol": r["yahoo_symbol"], "rank": r.get("rank"), "price": price,
+                   "actual_pct": act, "move_pct": move, "predicted_pct": pred,
+                   "direction_right": bool((move > 0) == (pred > 0)),
+                   "in_range": bool(r["interval_low_pct"] <= act <= r["interval_high_pct"])}
+            rows.append(rec)
+            if r.get("rank") is not None:
+                ranked.append(rec)
+
+        def summary(rs):
+            if not rs:
+                return None
+            return {"n": len(rs), "right": sum(x["direction_right"] for x in rs),
+                    "wrong": sum(not x["direction_right"] for x in rs), "went_up": sum(x["move_pct"] > 0 for x in rs),
+                    "avg_actual_pct": float(np.mean([x["move_pct"] for x in rs])),
+                    "avg_predicted_pct": float(np.mean([x["predicted_pct"] for x in rs])),
+                    "in_range": sum(x["in_range"] for x in rs)}
+
+        ranked.sort(key=lambda x: x["rank"])
+        nifty = snap.get("^NSEI", {}).get("latest_price")
+        nifty_prev = providers.read_cached_daily("^NSEI")
+        nifty_prev = nifty_prev[nifty_prev.index.date < now.date()]["Close"].iloc[-1] if len(nifty_prev) else None
+        out = _clean({"status": "ok", "final": cal.session_phase(now) == "after_close", "checked_at_ist": now.isoformat(),
+                      "target_session": rep["target_session"], "report_id": rep["id"], "mode": rep.get("mode"),
+                      "basis": "from_open" if from_open_mode else "from_previous_close",
+                      "nifty_pct": (nifty / nifty_prev - 1) * 100 if nifty and nifty_prev else None,
+                      "all": summary(rows), "top20": summary(ranked[:20]), "top50": summary(ranked[:50]),
+                      "rows": {x["yahoo_symbol"]: x for x in rows}})
+        _score_cache.clear()
+        _score_cache[rep["id"]] = (now, out)
+        return out
+
+
 class GenerateRequest(BaseModel):
     mode: Literal["preopen", "postopen"] = "preopen"
     refresh: bool = True
@@ -295,9 +498,64 @@ def backtest_overnight():
     return pipeline.start_job("backtest_overnight", pipeline.backtest, "overnight")
 
 
+def _heavy_job_running() -> dict | None:
+    """Training and evening learning each use all CPU cores for many minutes: never run two at once."""
+    return db.one("SELECT * FROM jobs WHERE kind IN ('train', 'learn') AND status='running'")
+
+
 @app.post("/api/model/train")
 def model_train():
-    return pipeline.start_job("train", pipeline.train)
+    """Weekly full training: walk-forward test + new models (about 45 minutes)."""
+    return _heavy_job_running() or pipeline.start_job("train", pipeline.train)
+
+
+@app.post("/api/model/learn")
+def model_learn():
+    """Evening learning: grade today's reports, health check, refit on today's data (about 15-20 minutes)."""
+    return _heavy_job_running() or pipeline.start_job("learn", pipeline.evening_learn)
+
+
+@app.get("/api/system/status")
+def system_status():
+    """Plain facts for the System page: model age, last learning, whether training is due, running jobs."""
+    from . import model_health
+    out = {"models": [], "running": db.rows("SELECT id, kind, message, started_at_ist FROM jobs WHERE status='running'")}
+    for mode in ("preopen", "postopen"):
+        r = db.one("SELECT version, trained_at_ist, metrics, status FROM model_runs WHERE horizon=? AND is_active=1", (mode,))
+        if not r:
+            out["models"].append({"mode": mode, "missing": True})
+            continue
+        m = json.loads(r["metrics"]) if isinstance(r["metrics"], str) else (r["metrics"] or {})
+        full = m.get("evaluated_at_ist") or r["trained_at_ist"]
+        age = (datetime.now(IST) - datetime.fromisoformat(full)).days
+        out["models"].append({"mode": mode, "version": r["version"], "status": r["status"], "last_full_training_ist": full,
+                              "last_refit_ist": r["trained_at_ist"], "age_days": age,
+                              "training_due": age > settings.model_max_age_days})
+    log = (model_health._read().get("learning_log") or [])
+    out["last_learning"] = log[-1] if log else None
+    out["max_age_days"] = settings.model_max_age_days
+    return _clean(out)
+
+
+@app.get("/api/system/improvement")
+def system_improvement():
+    """What the user taught (data/reports/user_lessons.json) and how each model version did live, oldest first."""
+    from .accuracy import HISTORY
+    try:
+        lessons = json.loads((settings.reports_dir / "user_lessons.json").read_text(encoding="utf-8"))
+    except Exception:
+        lessons = []
+    live = {}
+    if HISTORY.exists():
+        H = pd.read_csv(HISTORY)
+        H = H[H["final"] == True].sort_values("graded_at_ist").drop_duplicates(["target_session", "mode"], keep="last")  # noqa: E712
+        for v, g in H.groupby("model_version"):
+            live[v] = {"days": int(len(g)), "first_day": g["target_session"].min(), "last_day": g["target_session"].max(),
+                       "hit_rate": float(g["hit_rate"].mean()), "top10_vs_avg_pct": float(g["top10_vs_universe_pct"].mean())}
+    models = [{"version": r["version"], "mode": r["horizon"], "trained_at_ist": r["trained_at_ist"], "active": bool(r["is_active"]),
+               "live": live.get(r["version"])}
+              for r in db.rows("SELECT version, horizon, trained_at_ist, is_active FROM model_runs ORDER BY trained_at_ist")]
+    return _clean({"lessons": lessons, "models": models})
 
 
 @app.post("/api/data/prepare")
@@ -354,7 +612,13 @@ def paper_size(req: SizeRequest):
     try:
         return paper.size_position(req.entry_price, req.stop_loss, paper.account_state()["cash_available_inr"])
     except ValueError as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, str(e)) from None
+
+
+@app.post("/api/paper/check")
+def paper_check(req: dict):
+    """Risk checklist for a proposed practice trade (PASS/BLOCK with plain-language reasons)."""
+    return _clean(paper.risk_checks(req))
 
 
 @app.post("/api/paper/open")
@@ -362,7 +626,7 @@ def paper_open(req: PaperOpenRequest):
     try:
         return paper.paper_open(req.model_dump())
     except ValueError as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, str(e)) from None
 
 
 @app.post("/api/paper/close/{trade_id}")
@@ -372,7 +636,7 @@ def paper_close(trade_id: str, req: PaperCloseRequest):
     try:
         return paper.paper_close(trade_id, req.model_dump())
     except ValueError as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, str(e)) from None
 
 
 # ----------------------------------------------------------------------------- legacy intraday watchlist

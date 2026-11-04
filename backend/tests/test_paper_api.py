@@ -83,3 +83,18 @@ def test_api_routes(setup_universe):
     assert bad.status_code == 400
     assert c.post("/api/paper/open", json={"ticker": "bad ticker", "entry_price": 1, "stop_loss": 0.5, "quantity": 1}).status_code == 422
     assert c.get("/api/paper/journal").json()["mode"] == "PAPER_ONLY_NO_BROKER_ORDER"
+
+
+def test_risk_checklist_explains_each_rule(monkeypatch):
+    """The dashboard checklist: one plain-language line per rule; concentration and reward/risk are enforced."""
+    from app import paper
+    from app.config import settings
+    monkeypatch.setattr(settings, "max_position_pct", 20.0)
+    ok = paper.risk_checks({"ticker": "SYN01.NS", "entry_price": 100, "stop_loss": 99, "target_price": 102, "quantity": 15})
+    assert ok["pass"] and len(ok["checks"]) >= 9 and all(c["detail"] for c in ok["checks"])
+    big = paper.risk_checks({"ticker": "SYN01.NS", "entry_price": 100, "stop_loss": 99.5, "quantity": 30})   # 30% of capital
+    assert not big["pass"] and [c["rule"] for c in big["checks"] if not c["ok"]] == ["Not more than 20% of money in one share"]
+    low_rr = paper.risk_checks({"ticker": "SYN01.NS", "entry_price": 100, "stop_loss": 99, "target_price": 100.5, "quantity": 10})
+    assert not low_rr["pass"] and any("Profit target" in c["rule"] for c in low_rr["checks"] if not c["ok"])
+    us = paper.risk_checks({"ticker": "AAPL", "entry_price": 100, "stop_loss": 99, "quantity": 10})
+    assert not us["checks"][0]["ok"]                                               # Indian market only

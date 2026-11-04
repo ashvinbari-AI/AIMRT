@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ExternalLink, RefreshCw } from 'lucide-react';
 import { api } from '../api';
-import { ts } from '../format';
+import { safeUrl, ts } from '../format';
 import { ReliabilityBadge, type NewsItem } from './NewsPanel';
 
 interface MarketNewsResp { items: (NewsItem & { india_relevant: boolean })[]; sources: Record<string, number>; retrieved_at_ist: string; note: string }
@@ -44,7 +44,7 @@ export default function MarketNews() {
           <div key={k} className="newsItem">
             <div className="newsMeta"><span className="newsTime">{ts(i.published_ist).replace(' IST', '')}</span>
               <ReliabilityBadge item={i} /><span className="muted">{i.source}</span></div>
-            <a href={i.url} target="_blank" rel="noreferrer">{i.title} <ExternalLink size={11} /></a>
+            <a href={safeUrl(i.url)} target="_blank" rel="noreferrer">{i.title} <ExternalLink size={11} /></a>
             {i.details && <small className="sub">{i.details}</small>}
           </div>
         ))}

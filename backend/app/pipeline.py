@@ -8,7 +8,7 @@ import threading
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
@@ -65,10 +65,48 @@ def prepare(refresh_universe_days: int = 7, provider=None) -> dict:
         stale_universe = datetime.now(IST) - datetime.fromisoformat(meta["built_at_ist"]) > timedelta(days=refresh_universe_days)
     if stale_universe or not universe.LIQUID.exists():
         out["universe"] = universe.build_liquid_universe(provider)
-    tick = universe_tickers() + list(universe.BENCHMARKS)
+    tick = universe_tickers() + list(universe.BENCHMARKS) + _cue_tickers()
     out["daily"] = providers.update_daily(tick, provider)
+    out["nse"] = refresh_nse_data()
     out["outcomes"] = update_outcomes()
+    try:
+        from .accuracy import grade_all
+        out["graded_reports"] = len(grade_all(quiet=True))
+    except Exception as e:  # grading is a report on the past; it must never block today's forecast
+        log.warning("accuracy grading failed: %s", e)
     write_status("prepare_done", failed=len(out["daily"]["failed"]), updated=out["daily"]["updated"])
+    return out
+
+
+def _cue_tickers() -> list[str]:
+    from .signals.global_cues import CUES
+    return [t for t in CUES if t not in universe.BENCHMARKS]
+
+
+def refresh_nse_data(days: int = 10, quick: bool = False) -> dict:
+    """Fetch the last few days of NSE events, delivery and F&O files (model v3 inputs). Failures are logged, not raised.
+    quick=True (inside the 09:00 report): one attempt per file with a short timeout, so a slow NSE site cannot delay
+    the report; anything missed is fetched by the evening job."""
+    from .sources import nse
+    nse.QUICK = quick
+    end = date.today()
+    start = end - timedelta(days=days)
+    out = {}
+    try:
+        out["results"] = len(nse.results_filings(start, end + timedelta(days=1)))
+        out["calendar"] = len(nse.event_calendar(start, end + timedelta(days=14)))
+        out["announcements"] = len(nse.announcements(start, end))
+        d = start
+        while d < end:
+            if d.weekday() < 5:
+                nse.delivery_day(d)
+                nse.fno_day(d)
+            d += timedelta(days=1)
+    except Exception as e:
+        log.warning("NSE refresh failed: %s", e)
+        out["error"] = str(e)[:200]
+    finally:
+        nse.QUICK = False
     return out
 
 
@@ -92,6 +130,18 @@ def train(modes=("preopen", "postopen"), model_types=("baseline", "linear", "gbm
     if not panel:
         raise RuntimeError("No cached daily data. Run prepare first.")
     summary = {}
+    if settings.model_engine == "v3":
+        from . import model_v3
+        for mode in modes:
+            b, res = model_v3.train(mode, panel, market, progress=progress or log.info)
+            path = model_v3.save(b, res) if save else None
+            summary[mode] = {"status": res.get("status"), "model": b.version, "artifact": path,
+                             "rank_ic": (res.get("rank_model") or {}).get("rank_ic"),
+                             "trade_simulation": res.get("trade_simulation")}
+            write_status("model_trained", mode=mode, version=b.version, status=res.get("status"))
+        if "preopen" in modes:
+            summary["hold_ideas"] = train_hold_ideas(panel, market, progress or log.info, evaluate=True, save=save)
+        return summary
     for mode in modes:
         X = build_features(panel, market, mode=mode)
         res = _evaluate_mode(X, panel, market, mode, model_types, progress)
@@ -249,7 +299,8 @@ def generate_report(mode: str = "preopen", refresh: bool = True, at: datetime | 
             raise RuntimeError("Liquid universe is empty; run prepare (python backend/run_report.py prepare).")
         fetch = None
         if refresh and panel is None:
-            fetch = providers.update_daily(tickers + list(universe.BENCHMARKS), provider)
+            fetch = providers.update_daily(tickers + list(universe.BENCHMARKS) + _cue_tickers(), provider)
+            refresh_nse_data(5, quick=True)
             if fetch["error"] or fetch["updated"] == 0:
                 warnings.append(f"Market-data refresh problem: {fetch['error'] or 'no symbols updated'}; using cache where available.")
         if panel is None:
@@ -271,7 +322,14 @@ def generate_report(mode: str = "preopen", refresh: bool = True, at: datetime | 
                     warnings.append("NIFTY opening value not observed; index-gap feature missing.")
                 if len(live_open) < 0.5 * len(tickers):
                     warnings.append(f"Opening price observed for only {len(live_open)}/{len(tickers)} stocks.")
-        X = build_features(panel, market, mode=mode, target_date=pd.Timestamp(target), live_open=live_open, live_nsei_open=nsei_open)
+        v3 = getattr(model, "model_type", "") == "v3"
+        if v3:
+            from . import model_v3
+            X, _, M_live = model_v3.build_frame(panel, model_v3.market_data(market), mode, target_date=pd.Timestamp(target),
+                                                live_open=live_open, live_nsei_open=nsei_open,
+                                                events_from=target - timedelta(days=21))
+        else:
+            X = build_features(panel, market, mode=mode, target_date=pd.Timestamp(target), live_open=live_open, live_nsei_open=nsei_open)
         rowsX = X[X.index.get_level_values("date") == pd.Timestamp(target)].droplevel("date") if not X.empty else pd.DataFrame()
 
         n_m = market.get("^NSEI")
@@ -292,7 +350,12 @@ def generate_report(mode: str = "preopen", refresh: bool = True, at: datetime | 
                 skipped.append({"ticker": t, "reason": "insufficient_history_for_features"})
             elif t not in valid_t:
                 skipped.append({"ticker": t, "reason": "required_features_missing" + (" (no opening price)" if mode == "postopen" else "")})
-        preds = model.predict(V) if not V.empty else pd.DataFrame()
+        if V.empty:
+            preds = pd.DataFrame()
+        elif v3:
+            preds = model.predict(V, M_live[M_live.index == pd.Timestamp(target)])
+        else:
+            preds = model.predict(V)
         contribs = model.contributions(V) if not V.empty else []
         policy = mrun.get("policy", "expected_return")
         news_rows = {}
@@ -308,6 +371,8 @@ def generate_report(mode: str = "preopen", refresh: bool = True, at: datetime | 
             exp_ret = float(p["exp_ret"])
             gap = r.get("o_gap_open")
             from_open = (1 + exp_ret) / (1 + float(gap)) - 1 if mode == "postopen" and pd.notna(gap) else None
+            if v3 and mode == "postopen":
+                from_open = float(p["from_open"])
             row = {
                 "symbol": str(meta.get("symbol", t.replace(".NS", ""))), "name": str(meta.get("name", t)), "yahoo_symbol": t,
                 "previous_close": round(prev, 2), "previous_close_date": str(last_date.date()) if pd.notna(last_date) else None,
@@ -320,7 +385,8 @@ def generate_report(mode: str = "preopen", refresh: bool = True, at: datetime | 
                 "interval_low_pct": round(float(p["lo"]) * 100, 2), "interval_high_pct": round(float(p["hi"]) * 100, 2),
                 "interval_coverage_target": settings.interval_coverage,
                 "prob_positive": round(float(p["prob"]), 4), "prob_raw_uncalibrated": round(float(p["prob_raw"]), 4),
-                "rank_score": float({"expected_return": p["exp_ret"], "probability": p["prob"], "risk_adjusted": p["risk_adj"],
+                "rank_score": float(p["rank_score"]) if v3 else float({"expected_return": p["exp_ret"], "probability": p["prob"],
+                                     "risk_adjusted": p["risk_adj"],
                                      "expected_from_open": from_open if from_open is not None else p["exp_ret"]}[policy]),
                 "data_confidence": conf, "data_issues": issues,
                 "model_version": model.version, "model_status": mrun["status"],
@@ -330,6 +396,8 @@ def generate_report(mode: str = "preopen", refresh: bool = True, at: datetime | 
                 "forecast_timestamp_ist": at.isoformat(), "target_session": str(target), "mode": mode,
                 "median_traded_value_cr": round(float(meta["median_traded_value_cr"]), 2) if len(meta) else None,
             }
+            if v3:
+                row.update(_v3_columns(r, p, n_hist))
             mf = row["main_factors"]
             row["main_factors_text"] = "; ".join(
                 [f"+ {x['label']}" for x in mf.get("supporting", [])[:3]] + [f"- {x['label']}" for x in mf.get("opposing", [])[:2]])
@@ -357,8 +425,22 @@ def generate_report(mode: str = "preopen", refresh: bool = True, at: datetime | 
             r["catalyst_summary"] = ("; ".join(f"{a['title']} ({a['source']}, {a['published_ist'][:16]})" for a in items)
                                      if items else ("No NSE filing or headline found in the last 3 days" if n
                                                     else "News not pre-fetched for this rank; open the row to load it"))
+            if r.get("events"):
+                r["catalyst_summary"] = "NSE events: " + "; ".join(r["events"]) + ". " + r["catalyst_summary"]
+        tradeable_summary = _apply_trade_filter(rows, V, preds, mode, mrun["status"]) if v3 and rows else None
+        if v3 and mode == "preopen" and rows:
+            try:
+                from . import swing_model
+                swing_model.write_report(V, {r["yahoo_symbol"]: r for r in rows}, str(target), at.isoformat())
+            except Exception as e:  # hold ideas are an extra; never fail the daily report because of them
+                warnings.append(f"Hold ideas not updated: {e}")
         status = "ok" if ranked and mkt_ok and not (fetch and fetch["error"]) else ("partial" if ranked else "failed")
-        if mrun["status"] != "validated_weak_edge":
+        if v3 and len(preds):
+            report_market = float(preds["market"].iloc[0]) * 100
+            warnings.insert(0, f"Market model expects NIFTY {report_market:+.2f}% "
+                               f"{'from the open to the close' if mode == 'postopen' else 'vs the previous close'}; "
+                               f"{sum(r['direction'] == 'down' for r in rows)} of {len(rows)} shares are forecast to fall.")
+        if mrun["status"] not in ("validated_weak_edge", "tradeable"):
             warnings.append(f"Model status '{mrun['status']}': {STATUS_TEXT.get(mrun['status'], '')} "
                             "Treat rankings as experimental research output, not trade signals.")
         report = {
@@ -374,7 +456,7 @@ def generate_report(mode: str = "preopen", refresh: bool = True, at: datetime | 
                      "intraday_snapshot_count": len(snap), "calendar": cstat},
             "counts": {"universe": len(tickers), "analyzed": len(out_rows), "ranked": len(ranked),
                        "excluded_low_confidence": len(unranked), "skipped": len(skipped)},
-            "skipped": skipped, "warnings": warnings, "rows": rows,
+            "skipped": skipped, "warnings": warnings, "rows": rows, "tradeable_summary": tradeable_summary,
             "disclaimer": "Research output, not investment advice. Probabilities are model estimates calibrated on past data; "
                           "they are not guarantees. Never trade solely on this report.",
         }
@@ -390,6 +472,109 @@ def generate_report(mode: str = "preopen", refresh: bool = True, at: datetime | 
         write_status("report_failed", **res, traceback=traceback.format_exc()[-2000:])
         _write_run_status(res)
         return res
+
+
+def _v3_columns(r: pd.Series, p: pd.Series, n_hist: int) -> dict:
+    """Extra report columns from model v3 (existing columns are unchanged)."""
+    from .model_v3 import EVENT_TEXT
+    events = [txt for k, txt in EVENT_TEXT.items() if (r.get(k) or 0) > 0]
+    return {"expected_relative_pct": round(float(p["relative"]) * 100, 3),
+            "market_expected_pct": round(float(p["market"]) * 100, 3),
+            "direction": "up" if float(p["exp_ret"]) > 0 else "down",
+            "sector": r.get("sector"), "events": events, "history_sessions": n_hist}
+
+
+def _apply_trade_filter(rows: list[dict], V: pd.DataFrame, preds: pd.DataFrame, mode: str, status: str) -> dict:
+    """Strategy 10: mark tradeable rows and build the separate picks summary."""
+    from .trade_filter import tradeable
+    by_t = {r["yahoo_symbol"]: r for r in rows}
+    tick = V.index.get_level_values("ticker")
+    hist = pd.Series([by_t[t]["history_sessions"] if t in by_t else 0 for t in tick], index=V.index)
+    conf = pd.Series([by_t[t]["data_confidence"] if t in by_t else "low" for t in tick], index=V.index)
+    tf = tradeable(V, preds["rank_score"], preds["prob"], mode=mode, history=hist, confidence=conf)
+    for (_, t), f in tf.iterrows():
+        if t in by_t:
+            by_t[t]["passes_trade_filter"] = bool(f["tradeable"])
+            by_t[t]["tradeable"] = bool(f["tradeable"]) and status == "tradeable"
+            by_t[t]["trade_signals"] = f["reasons"]
+    for r in rows:
+        r.setdefault("passes_trade_filter", False)
+        r.setdefault("tradeable", False)
+        r.setdefault("trade_signals", "")
+    cands = sorted([r for r in rows if r["passes_trade_filter"]], key=lambda r: -r["rank_score"])[:10]
+    brief = [{k: r.get(k) for k in ("rank", "symbol", "name", "expected_return_pct", "expected_relative_pct",
+                                    "prob_positive", "trade_signals", "sector", "events")} for r in cands]
+    if status == "tradeable":
+        return {"status": "tradeable", "picks": brief,
+                "note": "Shares that pass every gate of the trade filter. Still not investment advice."}
+    return {"status": "not_validated", "picks": [], "watchlist": brief,
+            "note": f"Model status is '{status}': the walk-forward backtest did not show a profit after costs at a "
+                    "realistic entry price, so no share is marked tradeable. The watchlist shows shares that pass "
+                    "the filter's other gates, for paper trading only."}
+
+
+def train_hold_ideas(panel, market, progress, evaluate: bool, save: bool = True) -> str:
+    """20-session hold model for the Hold-ideas tab (see app/swing_model.py)."""
+    from . import model_v3, swing_model
+    X, feats, _ = model_v3.build_frame(panel, model_v3.market_data(market), "preopen")
+    X = X[X.index.get_level_values("date") < pd.Timestamp(datetime.now(IST).date())]
+    old = swing_model.load()
+    b = swing_model.train(X, feats, panel, progress=progress, evaluate=evaluate)
+    if not evaluate and old is not None:
+        b.evaluation = old.evaluation          # daily refit keeps the last full test
+    if save:
+        swing_model.save(b)
+    return b.version
+
+
+def model_stale(mode: str) -> bool:
+    """True if the active model's last full (walk-forward tested) training is older than MODEL_MAX_AGE_DAYS.
+    Daily refits update trained_at_ist but not metrics.evaluated_at_ist, so they do not postpone the weekly test."""
+    r = db.one("SELECT trained_at_ist, metrics FROM model_runs WHERE horizon=? AND is_active=1", (mode,))
+    if not r:
+        return True
+    try:
+        ts = (json.loads(r["metrics"]) if isinstance(r["metrics"], str) else r["metrics"] or {}).get("evaluated_at_ist")
+    except ValueError:
+        ts = None
+    return (datetime.now(IST) - datetime.fromisoformat(ts or r["trained_at_ist"])).days > settings.model_max_age_days
+
+
+def evening_learn(progress=None) -> dict:
+    """After the close: fetch today's data, grade today's reports, check the model's live health, then learn.
+
+    Learning = refit on all data including today (daily). If live results have drifted below the backtest
+    (model_health), run the full weekly training instead, which re-tests the model and resets its status."""
+    from . import model_health, model_v3
+    from .accuracy import grade_all
+    say = progress or log.info
+    out = {}
+    tickers = universe_tickers() + list(universe.BENCHMARKS) + _cue_tickers()
+    out["daily"] = {k: v for k, v in providers.update_daily(tickers).items() if k != "failed"}
+    out["nse"] = refresh_nse_data(5)
+    out["graded"] = len(grade_all(quiet=True))
+    health = model_health.check_all()
+    out["health"] = {m: h["status"] for m, h in health.items()}
+    if settings.model_engine != "v3":
+        return out
+    panel, market = load_data()
+    if any(h["status"] == "warning" for h in health.values()):
+        say("evening: live results drifted below the backtest -> full retrain with walk-forward test")
+        out["learn"] = "full_retrain"
+        out["train"] = train(progress=say, panel=panel, market=market)
+    else:
+        for mode in ("preopen", "postopen"):
+            say(f"evening: refitting {mode} with today's data")
+            b = model_v3.refit(mode, panel, market, progress=say)
+            out[f"refit_{mode}"] = b.version if b else "skipped (no active v3 model)"
+        from . import swing_model
+        if swing_model.load() is not None:
+            say("evening: refitting hold ideas (20-session) with today's data")
+            out["refit_hold_ideas"] = train_hold_ideas(panel, market, say, evaluate=False)
+        out["learn"] = "daily_refit"
+    model_health.record_learning(out)
+    write_status("evening_learn_done", **{k: v for k, v in out.items() if k in ("graded", "learn", "health")})
+    return out
 
 
 def _write_run_status(rec: dict) -> None:
@@ -495,6 +680,8 @@ def start_job(kind: str, fn, *args, **kw) -> dict:
 
     def progress(msg):
         db.execute("UPDATE jobs SET message=? WHERE id=?", (msg[:300], jid))
+        from . import progress as prog
+        prog.report(kind, msg)
 
     def run():
         try:

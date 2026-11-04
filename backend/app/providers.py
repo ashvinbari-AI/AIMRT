@@ -94,7 +94,7 @@ class YahooProvider:
 
     def intraday(self, tickers, interval="5m", period="1d"):
         out = self._download(list(tickers), interval=interval, period=period)
-        for t, df in out.items():
+        for df in out.values():
             idx = pd.to_datetime(df.index)
             df.index = idx.tz_localize("UTC").tz_convert(IST) if idx.tz is None else idx.tz_convert(IST)
             df.index.name = "Datetime"

@@ -4,6 +4,7 @@ Enabled with ENABLE_SCHEDULER=true. On NSE trading days (IST):
   08:30-09:00  prepare: holidays, universe (weekly), daily candles, outcomes; retrain if model is stale
   09:00-15:30  pre-open report (a late run is labelled as generated after the open)
   09:20-15:30  post-open update
+  19:00-23:30  evening learning: grade today's reports, health check, refit on today's data (full retrain on drift)
 Each job runs at most once per day; state survives restarts (data/logs/scheduler_state.json).
 With AUTO_BOOTSTRAP=true a fresh data folder is initialised first (symbol list, history, models).
 """
@@ -18,12 +19,13 @@ import threading
 import time as _time
 from datetime import datetime, time
 
-from . import db, market_calendar as cal, pipeline, universe
+from . import market_calendar as cal, pipeline, universe
 from .config import IST, ROOT, settings
 
 log = logging.getLogger("imi.scheduler")
 STATE = settings.logs_dir / "scheduler_state.json"
-JOBS = [("prepare", time(8, 30), time(9, 0)), ("preopen", time(9, 0), time(15, 30)), ("postopen", time(9, 20), time(15, 30))]
+JOBS = [("prepare", time(8, 30), time(9, 0)), ("preopen", time(9, 0), time(15, 30)), ("postopen", time(9, 20), time(15, 30)),
+        ("evening", time(19, 0), time(23, 30))]  # after NSE publishes the day's bhavcopies
 _lock = threading.Lock()  # bootstrap and scheduled jobs never overlap
 _started = False
 
@@ -47,11 +49,7 @@ def _mark(key: str, result: str) -> None:
 
 
 def _model_stale() -> bool:
-    for mode in ("preopen", "postopen"):
-        r = db.one("SELECT trained_at_ist FROM model_runs WHERE horizon=? AND is_active=1", (mode,))
-        if not r or (datetime.now(IST) - datetime.fromisoformat(r["trained_at_ist"])).days > settings.model_max_age_days:
-            return True
-    return False
+    return any(pipeline.model_stale(m) for m in ("preopen", "postopen"))
 
 
 def needs_bootstrap() -> bool:
@@ -80,6 +78,9 @@ def run_job(name: str) -> str:
             if _model_stale():
                 pipeline.train()
             return "ok"
+        if name == "evening":
+            res = pipeline.evening_learn()
+            return str(res.get("learn", "graded only"))
         rep = pipeline.generate_report(name, scheduled=True)
         return rep.get("status", "unknown")
 

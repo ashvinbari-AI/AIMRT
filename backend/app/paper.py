@@ -131,27 +131,55 @@ def account_state() -> dict:
             "max_open_positions": settings.max_open_positions}
 
 
-def paper_open(payload: dict) -> dict:
+def risk_checks(payload: dict) -> dict:
+    """Every rule a practice trade must pass, in plain words. Used by the dashboard checklist and by paper_open.
+    NSE shares only (Indian market)."""
     ticker = str(payload.get("ticker", "")).strip().upper()
-    if not ticker.endswith(".NS"):
-        raise ValueError("Only NSE Yahoo symbols ending .NS are accepted in paper mode")
     entry, stop = float(payload.get("entry_price") or 0), float(payload.get("stop_loss") or 0)
     qty = int(payload.get("quantity") or 0)
-    if entry <= stop or stop <= 0 or qty < 1:
-        raise ValueError("Require entry_price > stop_loss > 0 and quantity >= 1")
+    target = float(payload.get("target_price") or 0) or (entry + 2 * (entry - stop))
+    st = account_state()
+    ts = _trades()
+    today = datetime.now(IST).date().isoformat()
+    opened_today = sum(1 for t in ts if str(t.get("entry_time_ist", ""))[:10] == today)
+    open_now = sum(1 for t in ts if t["status"] == "OPEN")
+    value = entry * qty
+    costs = estimate_costs(value, stop * qty) if entry > 0 and qty > 0 else {"total_estimated_cost": 0.0}
+    planned = (entry - stop) * qty + costs["total_estimated_cost"]
+    cap_pct = value / st["equity_inr"] * 100 if st["equity_inr"] > 0 else 100
+    rr = (target - entry) / (entry - stop) if entry > stop > 0 else 0
+    checks = [
+        ("NSE share (Indian market)", ticker.endswith(".NS"), f"{ticker or '—'}: only NSE shares (ending .NS) are allowed"),
+        ("Stop-loss below buy price", entry > stop > 0 and qty >= 1, f"buy ₹{entry:g}, stop-loss ₹{stop:g}, quantity {qty}"),
+        (f"Loss at stop-loss within the {settings.risk_per_trade_pct:g}% risk budget (₹{risk_budget():g})", planned <= risk_budget() + 0.01,
+         f"if the stop-loss is hit you lose about ₹{planned:.0f} including brokerage and taxes"),
+        (f"Not more than {settings.max_position_pct:g}% of money in one share", cap_pct <= settings.max_position_pct + 0.01,
+         f"this trade uses ₹{value:,.0f} = {cap_pct:.0f}% of your ₹{st['equity_inr']:,.0f}"),
+        ("Enough practice cash", value <= st["cash_available_inr"] + 0.01, f"cash available ₹{st['cash_available_inr']:,.0f}"),
+        (f"Profit target at least {settings.min_reward_risk:g}× the risk", rr >= settings.min_reward_risk - 1e-9,
+         f"target ₹{target:g} → possible gain {rr:.1f}× the possible loss"),
+        (f"Maximum open positions: {settings.max_open_positions} shares at once", open_now < settings.max_open_positions,
+         f"{open_now} open now"),
+        (f"Max {settings.max_trades_per_day} new trades per day", opened_today < settings.max_trades_per_day,
+         f"{opened_today} opened today"),
+        (f"Daily paper loss limit ₹{settings.daily_loss_limit_inr:g} not reached", st["today_realized_pnl_inr"] > -settings.daily_loss_limit_inr,
+         f"today's result so far ₹{st['today_realized_pnl_inr']:,.0f}"),
+    ]
+    items = [{"rule": r, "ok": bool(ok), "detail": d} for r, ok, d in checks]
+    return {"pass": all(i["ok"] for i in items), "checks": items, "planned_loss_inr": round(planned, 2), "costs": costs}
+
+
+def paper_open(payload: dict) -> dict:
+    ticker = str(payload.get("ticker", "")).strip().upper()
+    entry, stop = float(payload.get("entry_price") or 0), float(payload.get("stop_loss") or 0)
+    qty = int(payload.get("quantity") or 0)
     if not payload.get("manual_approval"):
         raise ValueError("Manual approval flag is required for every paper entry")
-    st = account_state()
-    if sum(1 for t in _trades() if t["status"] == "OPEN") >= settings.max_open_positions:
-        raise ValueError(f"Maximum open paper positions ({settings.max_open_positions}) reached")
-    if st["today_realized_pnl_inr"] <= -settings.daily_loss_limit_inr:
-        raise ValueError(f"Daily paper loss limit (₹{settings.daily_loss_limit_inr:g}) reached; no new entries today")
-    if entry * qty > st["cash_available_inr"] + 0.01:
-        raise ValueError("Position value exceeds available simulated cash (exposure limit)")
-    costs = estimate_costs(entry * qty, stop * qty)
-    planned = (entry - stop) * qty + costs["total_estimated_cost"]
-    if planned > risk_budget() + 0.01:
-        raise ValueError(f"Planned loss at stop incl. costs (₹{planned:.2f}) exceeds the ₹{risk_budget():g} risk budget")
+    rc = risk_checks(payload)
+    if not rc["pass"]:
+        failed = [f"{c['rule']} ({c['detail']})" for c in rc["checks"] if not c["ok"]]
+        raise ValueError("BLOCKED by risk check: " + "; ".join(failed))
+    costs, planned = rc["costs"], rc["planned_loss_inr"]
     trade = {"id": uuid.uuid4().hex[:8], "ticker": ticker, "symbol": payload.get("symbol") or ticker.split(".")[0],
              "side": "BUY", "entry_price": round(entry, 2), "stop_loss": round(stop, 2),
              "target_price": round(float(payload["target_price"]), 2) if payload.get("target_price") else round(entry + 2 * (entry - stop), 2),
