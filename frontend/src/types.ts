@@ -43,11 +43,6 @@ export interface ForecastRow {
   trade_signals?: string;
 }
 
-export interface TradePick {
-  rank: number | null; symbol: string; name: string; expected_return_pct: number; expected_relative_pct?: number;
-  prob_positive: number; trade_signals: string; sector?: string | null; events?: string[];
-}
-export interface TradeableSummary { status: 'tradeable' | 'not_validated'; picks: TradePick[]; watchlist?: TradePick[]; note: string }
 
 export interface Report {
   id: string;
@@ -66,22 +61,6 @@ export interface Report {
   warnings: string[];
   rows: ForecastRow[];
   summary?: { text: string; source: string; warnings: string[] };
-  tradeable_summary?: TradeableSummary | null;
   disclaimer: string;
 }
 
-export interface ScoreSummary { n: number; right: number; wrong: number; went_up: number; avg_actual_pct: number; avg_predicted_pct: number; in_range: number }
-export interface ScoreRow { symbol: string; yahoo_symbol: string; rank: number | null; price: number; actual_pct: number; move_pct: number; predicted_pct: number; direction_right: boolean; in_range: boolean }
-export interface Scorecard {
-  status: 'ok' | 'none' | 'not_started' | 'old';
-  message?: string;
-  final?: boolean;
-  checked_at_ist?: string;
-  mode?: string;
-  basis?: 'from_open' | 'from_previous_close';
-  nifty_pct?: number | null;
-  all?: ScoreSummary | null;
-  top20?: ScoreSummary | null;
-  top50?: ScoreSummary | null;
-  rows?: Record<string, ScoreRow>;
-}

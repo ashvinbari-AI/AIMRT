@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CalendarClock, FileSpreadsheet, Search, Star, TrendingDown, TrendingUp } from 'lucide-react';
+import { AlertTriangle, CalendarClock, CheckCircle2, RefreshCw, XCircle, FileSpreadsheet, Search, Star, TrendingDown, TrendingUp } from 'lucide-react';
 import { api, withToken } from '../api';
 import { day, inr, pct } from '../format';
 
@@ -8,9 +8,15 @@ interface Idea {
   expected_change_inr: number; expected_price: number; low_price: number; high_price: number; relative_pct: number;
   prob_gain: number; events?: string[]; helped_by?: string[]; held_back_by?: string[];
   past_win_rate?: number; past_avg_pct?: number; rank_group?: string;
-  target_stop?: { cases: number; target_first: number; stop_first: number; neither: number; median_days_to_target: number | null } | null;
+  target_stop?: TS | null;
 }
-interface TS { cases: number; target_first: number; stop_first: number; neither: number; median_days_to_target: number | null }
+interface TS {
+  cases: number; target_first: number; stop_first: number; neither: number; median_days_to_target: number | null;
+  hold_win_rate?: number; hold_avg_pct?: number; from?: string;
+}
+// "Loss-making" = the share's own history of buy, hold 20 sessions, sell lost money on average, or won less than half
+// the time, or it has under ~2 years of history (new listings). Such shares are left out of the top 10.
+const goodHistory = (ts?: TS | null) => !!ts && ts.cases >= 450 && (ts.hold_win_rate ?? 0) >= 0.5 && (ts.hold_avg_pct ?? -1) > 0;
 interface Sim {
   avg_per_hold_pct: number; avg_universe_per_hold_pct: number; win_periods: number; per_share_win_rate: number;
   avg_winning_trade_pct: number; avg_losing_trade_pct: number; worst_trade_pct: number; cumulative_pct: number;
@@ -24,6 +30,25 @@ interface SwingReport {
     target_stop_top1?: TS | null; win_rate_by_rank?: Bucket[] };
 }
 interface Bucket { bucket: string; win_rate: number; avg_pct: number; median_pct: number }
+
+/** When to buy and sell, and what this share did in its own past with the same plan. */
+function PlanBox({ r, H, buy, sell }: { r: Idea; H: number; buy?: string; sell?: string }) {
+  const ts = r.target_stop;
+  return (
+    <div className="reasons">
+      <b>Plan for {r.symbol}</b>
+      <ul>
+        <li>🟢 <b>Buy</b> on {buy ? day(buy) : 'today'} between 3:25 and 3:30 pm, around <b>{inr(r.price)}</b> (delivery / CNC).</li>
+        <li>🔴 <b>Sell</b> on <b>{sell ? day(sell) : `trading day ${H}`}</b> at the close, whether it is up or down. Do not sell early:
+          {' '}in our 2-year test, selling early at +8% or at a −10% stop-loss turned a profit into a small loss, because the
+          {' '}shares that went on to rise the most were sold too soon.</li>
+        {ts?.hold_win_rate != null && <li>📜 <b>History</b> (since {ts.from ? day(ts.from) : '—'}, {ts.cases} tries): buying on any day and selling
+          {' '}{H} trading days later made money <b>{Math.round(ts.hold_win_rate * 100)}%</b> of the time, average
+          {' '}<b className={(ts.hold_avg_pct ?? 0) >= 0 ? 'up' : 'down'}>{pct(ts.hold_avg_pct)}</b> after costs.</li>}
+      </ul>
+    </div>
+  );
+}
 
 /** "How much will it gain?": the model's guess next to what shares at the same rank really did in the 2-year test. */
 function GainBox({ r, b }: { r: Idea; b?: Bucket }) {
@@ -59,6 +84,62 @@ function TargetStop({ ts, T, S, H, price }: { ts: TS; T: number; S: number; H: n
   );
 }
 
+interface CheckList {
+  buy_day: string; sell_day?: string; finished: boolean; days_held: number | null; hold_sessions: number;
+  avg_pct: number | null; up: number; n: number; nifty_pct: number | null; day_avg_pct?: number | null; last_close_day?: string | null;
+  picks: { symbol: string; buy_price: number | null; now_price: number | null; move_pct: number | null; expected_pct: number;
+    day_pct?: number | null }[];
+}
+interface CheckRes { status: string; message?: string; checked_at_ist?: string; lists: CheckList[];
+  finished?: { lists: number; beat_nifty: number; avg_pct: number | null } }
+
+/** Past lists vs today's prices: how each saved top 10 is really doing. */
+function CheckPanel() {
+  const [c, setC] = useState<CheckRes | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [open, setOpen] = useState<string | null>(null);
+  async function run(refresh: boolean) {
+    setBusy(true); setErr('');
+    try { setC(await api<CheckRes>(`/api/swing/check${refresh ? '?refresh=true' : ''}`)); } catch (e: any) { setErr(e.message); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="panel">
+      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+        <h3 style={{ margin: 0 }}>Check: my past lists vs today's price</h3>
+        <button disabled={busy} onClick={() => run(!!c)}><RefreshCw size={15} className={busy ? 'spin' : ''} />
+          {busy ? 'Checking prices…' : c ? 'Check again' : 'Check now'}</button>
+      </div>
+      <p className="small muted">Every day's top 10 is saved. "Now" is the latest closing price (the sell-day close once the hold is over,
+        after costs). You do not need to give a reward by hand: every evening the model learns from these same real prices.</p>
+      {err && <div className="notice bad">{err}</div>}
+      {c?.status === 'none' && <div className="notice info">{c.message}</div>}
+      {c?.finished && c.finished.lists > 0 && <p className="small"><b>Finished lists: {c.finished.lists}</b> · beat NIFTY in {c.finished.beat_nifty}
+        {' '}· average <b className={(c.finished.avg_pct ?? 0) >= 0 ? 'up' : 'down'}>{pct(c.finished.avg_pct)}</b> per share after costs</p>}
+      {c?.lists.map((l) => (
+        <div key={l.buy_day} className="checkList">
+          <button className="checkHead" onClick={() => setOpen(open === l.buy_day ? null : l.buy_day)}>
+            <span><b>Bought {day(l.buy_day)}</b> → sell {l.sell_day ? day(l.sell_day) : '—'} · {l.finished ? 'finished' : `day ${l.days_held ?? 0} of ${l.hold_sessions}`}</span>
+            <span>Today <b className={(l.day_avg_pct ?? 0) >= 0 ? 'up' : 'down'}>{pct(l.day_avg_pct)}</b>
+              {' '}· since buying <b className={(l.avg_pct ?? 0) >= 0 ? 'up' : 'down'}>{pct(l.avg_pct)}</b> ({l.up} of {l.n} up)
+              {' '}· NIFTY {pct(l.nifty_pct)}</span>
+          </button>
+          {open === l.buy_day && (
+            <div className="tableWrap"><table>
+              <thead><tr><th>Share</th><th>Bought at</th><th>Now</th>
+                <th>Today{l.last_close_day ? ` (${day(l.last_close_day)})` : ''}</th><th>Since buying</th><th>Model said</th><th></th></tr></thead>
+              <tbody>{l.picks.map((p) => (
+                <tr key={p.symbol}><td><b>{p.symbol}</b></td><td>{inr(p.buy_price)}</td><td>{inr(p.now_price)}</td>
+                  <td className={(p.day_pct ?? 0) >= 0 ? 'up' : 'down'}>{pct(p.day_pct)}</td>
+                  <td className={(p.move_pct ?? 0) >= 0 ? 'up' : 'down'}><b>{pct(p.move_pct)}</b></td><td>{pct(p.expected_pct)} in {l.hold_sessions} days</td>
+                  <td>{p.move_pct == null || p.move_pct === 0 ? '' : p.move_pct > 0 ? <CheckCircle2 size={15} className="up" /> : <XCircle size={15} className="down" />}</td></tr>))}
+              </tbody></table></div>)}
+        </div>))}
+    </div>
+  );
+}
+
 /** "Buy at today's close, hold 20 trading days": ranked ideas with the honest 2-year test result next to them. */
 export default function HoldIdeas() {
   const [rep, setRep] = useState<SwingReport | null>(null);
@@ -66,17 +147,19 @@ export default function HoldIdeas() {
   const [tab, setTab] = useState<'best' | 'avoid'>('best');
   const [q, setQ] = useState('');
   const [shown, setShown] = useState(10);
-  const [starOnly, setStarOnly] = useState(true);
   useEffect(() => { api<SwingReport>('/api/swing/latest').then(setRep).catch((e) => setError(e.message)); }, []);
 
   const list = useMemo(() => {
     const rows = rep?.rows || [];
     // "Best" shows only shares the model expects to rise; the rest go to "Avoid".
-    const ordered = tab === 'best' ? rows.filter((r) => r.expected_pct > 0 && (!starOnly || r.rank_group === 'top 1%')) : [...rows].reverse();
+    // Best: the 10 highest expected gains among shares the model expects to rise AND whose own history was profitable.
+    const ordered = tab === 'best'
+      ? rows.filter((r) => r.expected_pct > 0 && goodHistory(r.target_stop)).sort((a, b) => b.expected_pct - a.expected_pct).slice(0, 10)
+      : [...rows].reverse();
     const s = q.trim().toUpperCase();
     return s ? ordered.filter((r) => r.symbol.toUpperCase().includes(s) || r.name.toUpperCase().includes(s)) : ordered;
-  }, [rep, tab, q, starOnly]);
-  const stars = (rep?.rows || []).filter((r) => r.rank_group === 'top 1%' && r.expected_pct > 0);
+  }, [rep, tab, q]);
+  const stars = tab === 'best' ? list : [];
 
   const H = rep?.hold_sessions ?? 20;
   const sim = rep?.evaluation?.simulation;
@@ -93,6 +176,8 @@ export default function HoldIdeas() {
       </div>
       {error && <div className="notice bad">{error}</div>}
       {rep?.status === 'none' && <div className="notice info">{rep.message}</div>}
+
+      <CheckPanel />
 
       {sim && (
         <div className="trust trust-warn">
@@ -128,14 +213,16 @@ export default function HoldIdeas() {
               {' '}top-1% picks reached the target first <b>{Math.round(rep.evaluation.target_stop_top1.target_first * 100)}%</b> of the time
               {' '}and hit the stop-loss first {Math.round(rep.evaluation.target_stop_top1.stop_first * 100)}%.</>}</p>}
           {tab === 'best' && stars.length > 0 && (
-            <div className="notice info">
-              <b><Star size={15} className="bestStar" /> Today's star picks ({stars.length}):</b>{' '}
-              {stars.map((r, i) => <span key={r.symbol}>{i ? ', ' : ''}<b>{r.symbol}</b> <span className="up">{pct(r.expected_pct)}</span></span>)}.
-              {' '}These are the model's strongest picks. In the 2-year test, stars like these made money
-              {' '}<b>{Math.round((stars[0].past_win_rate ?? 0) * 100)}%</b> of the time, so not every star wins.
-              {' '}<b>Split your money equally over all {stars.length}</b>, not just one.
-              <div><label><input type="checkbox" checked={starOnly} onChange={(e) => { setStarOnly(e.target.checked); setShown(10); }} />
-                {' '}Show only star picks</label></div>
+            <div className="starBox">
+              <b className="starTitle"><Star size={16} className="bestStar" /> Today's top {stars.length} (highest expected gain first)</b>
+              <div className="starChips">{stars.map((r) => (
+                <span key={r.symbol} className="starChip"><b>{r.symbol}</b> <span className="up">{pct(r.expected_pct)}</span></span>))}
+              </div>
+              <p>Only shares the model expects to rise <b>and</b> that made money in their own past (bought on any day in the last
+                {' '}2–5 years, held {H} trading days) are shown. Shares with a losing history or less than 2 years of history are left out.</p>
+              <p><b>Buy:</b> {rep?.buy_day ? day(rep.buy_day) : 'today'}, near the closing price (3:25–3:30 pm), as delivery (CNC).
+                {' '}<b>Sell:</b> on <b>{rep?.sell_day ? day(rep.sell_day) : `the ${H}th trading day`}</b> at the close, whatever the price.
+                {' '}<b>Split your money equally over all {stars.length}</b>. A good past does not promise a good future: some will lose.</p>
             </div>)}
           <label className="search wide"><Search size={16} /><input value={q} onChange={(e) => { setQ(e.target.value); setShown(10); }}
             placeholder="Search a share, e.g. TATA" /></label>
@@ -159,6 +246,7 @@ export default function HoldIdeas() {
                     <b>{inr(r.price)} → {inr(r.expected_price)}</b>, that is <b>{r.expected_change_inr >= 0 ? '+' : '−'}{inr(Math.abs(r.expected_change_inr))}
                     {' '}per share ({pct(r.expected_pct)})</b> expected</span>
                 </div>
+                <PlanBox r={r} H={H} buy={rep!.buy_day} sell={rep!.sell_day} />
                 <GainBox r={r} b={rep!.evaluation.win_rate_by_rank?.find((x) => x.bucket === r.rank_group)} />
                 {r.target_stop && <TargetStop ts={r.target_stop} T={rep!.target_pct ?? 5} S={rep!.stop_pct ?? 5} H={H} price={r.price} />}
                 {(r.helped_by?.length || r.held_back_by?.length || r.events?.length) ? (
@@ -201,7 +289,7 @@ export default function HoldIdeas() {
           <li>Split your money <b>equally</b> over the 10 shares. Buy near the closing price (3:25–3:30 pm), as <b>delivery</b> (CNC), not intraday.</li>
           <li>Write down the sell date shown on each card{rep?.sell_day ? <> (<b>{day(rep.sell_day)}</b>)</> : ''}. On that day, sell all 10, whatever the result.</li>
           <li>Then repeat with the new top 10. Do not buy a new set every day: one set at a time.</li>
-          <li>First do this in <b>Practice trading</b> for 2–3 rounds (2–3 months) before using real money.</li>
+          <li>First follow 2–3 rounds (2–3 months) on paper or with a very small amount before using real money.</li>
         </ol>
       </details>
     </section>

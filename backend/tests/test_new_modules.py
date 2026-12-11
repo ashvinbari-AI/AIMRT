@@ -171,7 +171,7 @@ def test_phone_mode_key_required_for_other_devices(monkeypatch):
     monkeypatch.setenv("IMI_LAN_TOKEN", "s3cret-key")
     phone = TestClient(app, client=("192.168.1.20", 50000))
     assert phone.get("/api/health").status_code == 401
-    assert phone.post("/api/paper/check", json={}).status_code == 401
+    assert phone.post("/api/model/learn", json={}).status_code == 401
     assert phone.get("/api/health", headers={"X-IMI-Token": "s3cret-key"}).status_code == 200
     assert phone.get("/api/health?token=s3cret-key").status_code == 200
     assert phone.get("/api/health", headers={"X-IMI-Token": "wrong"}).status_code == 401
@@ -227,3 +227,25 @@ def test_system_status_and_one_heavy_job_at_a_time(monkeypatch):
     assert c.post("/api/model/learn").json()["id"] == "busy1"         # training running -> learning is not started
     assert started == ["learn"]
     db.execute("DELETE FROM jobs WHERE id='busy1'")
+
+
+def test_technical_features_no_lookahead():
+    """Indicators for date d must not change when every bar from d onward is deleted."""
+    import numpy as np
+    import pandas as pd
+    from app.signals.technical import TECH_FEATURES, add_technical_features
+    rng = np.random.default_rng(0)
+    idx = pd.bdate_range("2024-01-01", periods=260)
+    c = 100 * np.exp(np.cumsum(rng.normal(0, 0.02, len(idx))))
+    df = pd.DataFrame({"Open": c * (1 + rng.normal(0, .005, len(idx))), "High": c * 1.02, "Low": c * 0.98, "Close": c,
+                       "Adj Close": c, "Volume": rng.integers(1e5, 1e6, len(idx)).astype(float)}, index=idx)
+    nifty = df.copy()
+    d = idx[200]
+    full_X = pd.DataFrame({"o_gap_open": 0.01}, index=pd.MultiIndex.from_product([idx[150:], ["A.NS"]], names=["date", "ticker"]))
+    full = add_technical_features(full_X, {"A.NS": df}, {"^NSEI": nifty})
+    live_X = pd.DataFrame({"o_gap_open": 0.01}, index=pd.MultiIndex.from_product([idx[150:201], ["A.NS"]], names=["date", "ticker"]))
+    live = add_technical_features(live_X, {"A.NS": df[df.index < d]}, {"^NSEI": nifty[nifty.index < d]})
+    cols = TECH_FEATURES + ["o_open_vs_prev_high", "o_open_vs_prev_low"]
+    a, b = full.loc[(d, "A.NS"), cols].astype(float), live.loc[(d, "A.NS"), cols].astype(float)
+    assert a.notna().sum() >= len(cols) - 1
+    assert np.allclose(a.fillna(-9), b.fillna(-9))

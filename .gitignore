@@ -14,7 +14,9 @@ dist/
 # Generated data (keep the official symbol list only)
 data/*
 !data/universe.csv
+!data/nifty200.csv
 *.joblib
 *.sqlite3*
 
 .DS_Store
+hold_share/

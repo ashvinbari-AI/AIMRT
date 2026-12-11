@@ -328,3 +328,35 @@ REGISTRY.update({f"swing{H}": {"title": f"Swing: hold {H} sessions (close to clo
 
 # Tried and rejected (2026-10-31): RRG sector-rotation features (RS-Ratio / RS-Momentum vs NIFTY) on swing20 made
 # every metric worse (IC 0.010 -> 0.002, 2-year total +49% -> +37%); results kept in data/backtests/research/swing20_rrg*.
+
+
+# ----------------------------------------------------------------------------- strategy 11: chart indicators
+def _with_tech(X, feats, mode: str):
+    from .signals.technical import TECH_FEATURES, TECH_POSTOPEN, add_technical_features
+    panel, market = pipeline.load_data()
+    X = add_technical_features(X, panel, market)
+    return X, feats + TECH_FEATURES + (TECH_POSTOPEN if mode == "postopen" else [])
+
+
+def exp_s11(mode: str = "preopen"):
+    """S1-S6 + ADX, Bollinger, EMA 9/20/50, previous-day breakout, candles, MACD cross, RSI divergence."""
+    X, feats, target, mp = exp_s6(mode)
+    X, feats = _with_tech(X, feats, mode)
+    return X, feats, target, mp
+
+
+def swing_tech(H: int = 20):
+    X, feats, target, mp = swing_experiment(H)
+    X, feats = _with_tech(X, feats, "preopen")
+    return X, feats, target, mp
+
+
+REGISTRY.update({
+    "s11": {"title": "S1-S6 + S11: chart indicators (ADX, Bollinger, EMA, breakout, candles)", "build": exp_s11},
+    "s11_post": {"title": "S8 + S11: chart indicators + open vs yesterday's high/low (09:20)",
+                 "build": lambda: exp_s11("postopen"), "mode": "postopen", "ret": "oc_ret"},
+    "swing20_tech": {"title": "Swing 20 + S11 chart indicators", "build": swing_tech, "ret": "fwd20", "embargo": 20},
+})
+# Tried and rejected (2026-11-20): S11 chart indicators. Daily top-10 vs average +0.623% -> +0.605% (s6 -> s11),
+# 09:20 unchanged (+0.800% -> +0.803%), hold-20 top-10 mixed (year 1 +1.55% -> +1.49%, year 2 +2.59% -> +2.67%).
+# Not added to the live models; module kept in app/signals/technical.py for later retests.

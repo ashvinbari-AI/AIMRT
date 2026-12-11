@@ -219,7 +219,7 @@ def _logloss(p, y):
 
 
 def round_trip_cost_pct(notional: float | None = None, delivery: bool = False) -> float:
-    from .paper import estimate_costs
+    from .costs import estimate_costs
     n = notional or settings.sim_capital
     c = estimate_costs(n, n, slippage_bps=settings.slippage_bps, delivery=delivery)
     return c["total_estimated_cost"] / n

@@ -253,8 +253,24 @@ MARKET_FEEDS = {
     "Mint": "https://www.livemint.com/rss/markets",
     "Business Standard": "https://www.business-standard.com/rss/markets-106.rss",
     "NDTV Profit": "https://feeds.feedburner.com/ndtvprofit-latest",
+    "Hindu BusinessLine": "https://www.thehindubusinessline.com/markets/feeder/default.rss",
+    "Moneycontrol Buzzing Stocks": "https://www.moneycontrol.com/rss/buzzingstocks.xml",
+    "ET Stocks News": "https://economictimes.indiatimes.com/markets/stocks/news/rssfeeds/2146842.cms",
+    # Regulators and central banks (market-wide context)
+    "RBI Press Releases": "https://rbi.org.in/pressreleases_rss.xml",
+    "RBI Notifications": "https://rbi.org.in/notifications_rss.xml",
+    "Federal Reserve": "https://www.federalreserve.gov/feeds/press_monetary.xml",
+    "European Central Bank": "https://www.ecb.europa.eu/rss/press.html",
 }
-_INDIA_MACRO = re.compile(r"\b(india|indian|nifty|sensex|rbi|rupee|inr|sebi|nse|bse|fii|dii|gift nifty|crude|brent|"
+# Official NSE filing feeds: hundreds of items a day, so they are used to match news to single shares (Today's
+# shares agent) and are kept out of the market headline panel. Checked 2026-11-16; SEBI's feed was empty and BSE's
+# corporate-action feed has no publish dates (the same actions are in NSE's feed), so neither is used.
+FILING_FEEDS = {
+    "NSE Announcements": "https://nsearchives.nseindia.com/content/RSS/Online_announcements.xml",
+    "NSE Corporate Actions": "https://nsearchives.nseindia.com/content/RSS/Corporate_action.xml",
+    "NSE Board Meetings": "https://nsearchives.nseindia.com/content/RSS/Board_Meetings.xml",
+}
+_INDIA_MACRO = re.compile(r"\b(india|indian|nifty|sensex|rbi|reserve bank|rupee|inr|sebi|nse|bse|fii|dii|gift nifty|crude|brent|"
                           r"fed|fomc|us yields?|treasury|dollar index|opec)\b", re.I)
 _market_cache: dict = {}
 
@@ -292,25 +308,33 @@ def _rss(name: str, url: str, timeout: int = 12) -> list[dict]:
         return []
     out = []
     for e in f.entries:
+        raw = getattr(e, "published", "") or getattr(e, "updated", "")
         try:
-            pub = parsedate_to_datetime(getattr(e, "published", "")).astimezone(IST)
+            pub = parsedate_to_datetime(raw).astimezone(IST)
         except Exception:
-            continue
-        out.append({"title": str(getattr(e, "title", "")).strip()[:300], "url": safe_url(getattr(e, "link", "")),
-                    "published_ist": pub.isoformat(), "source": name, "trusted_source": True,
-                    "retrieved_via": "publisher RSS feed"})
+            try:                                     # NSE feeds: "16-Nov-2026 16:11:47", in IST
+                pub = datetime.strptime(raw.strip(), "%d-%b-%Y %H:%M:%S").replace(tzinfo=IST)
+            except Exception:
+                continue
+        details = re.sub(r"<[^>]+>|\s+", " ", str(getattr(e, "summary", ""))).strip()[:400]
+        title = str(getattr(e, "title", "")).strip()[:300]
+        out.append({"title": title, "details": details if details and details != title else "",
+                    "url": safe_url(getattr(e, "link", "")), "published_ist": pub.isoformat(), "source": name,
+                    "trusted_source": True, "retrieved_via": "publisher RSS feed"})
     return out
 
 
-def market_news(hours: int = 12, india_relevant_only: bool = False, max_items: int = 60) -> dict:
-    """Market-wide headlines: LiveSquawk (global macro) + Indian business publishers' market feeds. Cached 5 min."""
-    key = (hours, india_relevant_only)
+def market_news(hours: int = 12, india_relevant_only: bool = False, max_items: int = 60, filings: bool = False) -> dict:
+    """Market-wide headlines: LiveSquawk (global macro) + Indian business publishers' market feeds. Cached 5 min.
+    filings=True also adds the NSE filing feeds (for matching news to single shares, not for display)."""
+    key = (hours, india_relevant_only, max_items, filings)
     hit = _market_cache.get(key)
     if hit and (datetime.now(IST) - hit[0]).total_seconds() < 300:
         return hit[1]
     from concurrent.futures import ThreadPoolExecutor
-    jobs = {"LiveSquawk": livesquawk_latest, **{n: (lambda n=n, u=u: _rss(n, u)) for n, u in MARKET_FEEDS.items()}}
-    with ThreadPoolExecutor(max_workers=7) as ex:
+    feeds = {**MARKET_FEEDS, **(FILING_FEEDS if filings else {})}
+    jobs = {"LiveSquawk": livesquawk_latest, **{n: (lambda n=n, u=u: _rss(n, u)) for n, u in feeds.items()}}
+    with ThreadPoolExecutor(max_workers=12) as ex:
         res = {n: ex.submit(fn) for n, fn in jobs.items()}
         got = {n: f.result() for n, f in res.items()}
     cutoff = datetime.now(IST) - timedelta(hours=hours)

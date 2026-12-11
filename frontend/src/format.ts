@@ -44,21 +44,6 @@ export const day = (v: string | null | undefined): string => {
   return Number.isNaN(d.getTime()) ? v : d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 };
 
-/** Plain-language verdict on how far the model can be trusted. */
-export const STATUS_PLAIN: Record<string, { title: string; text: string; tone: 'ok' | 'warn' | 'bad' }> = {
-  tradeable: { tone: 'ok', title: 'Passed the trading test, still risky',
-    text: 'In 2 years of testing, its ranking held up every quarter and the top picks made money after costs. Past results can stop working; size trades small.' },
-  validated_weak_edge: { tone: 'ok', title: 'Some proof it works, but the edge is small',
-    text: 'On past data the top picks did slightly better than average after costs. Losses are still common.' },
-  forecast_skill_not_tradeable: { tone: 'warn', title: 'Good for learning, not for real money',
-    text: 'In 2 years of testing it ranked shares better than chance in every quarter, but buying its top picks every day would still have lost money after brokerage and realistic entry prices.' },
-  experimental_no_demonstrated_edge: { tone: 'bad', title: 'Not proven',
-    text: 'On past data it did no better than a simple guess. Treat every number here as an experiment.' },
-  insufficient_evidence: { tone: 'bad', title: 'Not enough history to judge',
-    text: 'There is not enough past data to tell whether these forecasts are any good.' },
-};
-
-export const CONF_PLAIN: Record<string, string> = { high: 'Good data', medium: 'Some data gaps', low: 'Weak data' };
 
 export const PHASE_PLAIN: Record<string, string> = {
   before_preopen: 'Market not open yet (opens 9:15 am)',

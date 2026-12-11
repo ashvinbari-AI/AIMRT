@@ -191,7 +191,7 @@ def build_watchlist(limit=50, refresh=True):
     save_json(REPORTS/"morning_watchlist.json",out)
     return out
 
-from .paper import estimate_costs  # shared cost model (single source of truth)
+from .costs import estimate_costs  # shared cost model (single source of truth)
 
 
 def backtest_intraday(ticker, days=5, slippage_bps=5):

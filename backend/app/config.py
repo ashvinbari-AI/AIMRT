@@ -61,15 +61,8 @@ class Settings:
     stale_after_days: int = field(default_factory=lambda: _i("STALE_AFTER_DAYS", 4))
     intraday_stale_minutes: int = field(default_factory=lambda: _i("INTRADAY_STALE_MINUTES", 15))
 
-    # Paper trading (never submits real orders)
+    # Cost model (app/costs.py): trade size used to turn fixed charges into a %, and slippage
     sim_capital: float = field(default_factory=lambda: _f("SIM_CAPITAL", 10000))
-    risk_per_trade_pct: float = field(default_factory=lambda: _f("RISK_PER_TRADE_PCT", 1.0))
-    max_open_positions: int = field(default_factory=lambda: _i("MAX_OPEN_PAPER_POSITIONS", 2))
-    daily_loss_limit_inr: float = field(default_factory=lambda: _f("DAILY_LOSS_LIMIT_INR", 200))
-    # Risk checks before every practice trade (app/paper.py risk_checks).
-    max_trades_per_day: int = field(default_factory=lambda: _i("MAX_TRADES_PER_DAY", 10))          # one hold-ideas basket
-    max_position_pct: float = field(default_factory=lambda: _f("MAX_POSITION_PCT", 20.0))           # of capital, per share
-    min_reward_risk: float = field(default_factory=lambda: _f("MIN_REWARD_RISK", 1.0))              # target gain / stop loss
     slippage_bps: float = field(default_factory=lambda: _f("SIM_SLIPPAGE_BPS", 5))
 
     # Gemini (optional; explanations only)

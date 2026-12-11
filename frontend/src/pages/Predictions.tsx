@@ -8,7 +8,7 @@ import MarketNews from '../components/MarketNews';
 
 type SortKey = 'rank' | 'expected_return_pct' | 'interval_high_pct' | 'prob_positive' | 'width' | 'symbol';
 
-export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s: string) => void; onPaper: (r: ForecastRow) => void }) {
+export default function Predictions({ onOpenStock }: { onOpenStock: (s: string) => void }) {
   const [report, setReport] = useState<Report | null>(null);
   const [mode, setMode] = useState<'any' | 'preopen' | 'postopen'>('any');
   const [busy, setBusy] = useState('');
@@ -164,7 +164,6 @@ export default function Predictions({ onOpenStock, onPaper }: { onOpenStock: (s:
                             <small className="muted">Forecast {ts(r.forecast_timestamp_ist)} · model {r.model_version}</small>
                             <div className="row">
                               <button className="secondary" onClick={() => explainRow(r)}><BrainCircuit size={15} />Explain (Gemini, optional)</button>
-                              {r.rank != null && <button className="secondary" onClick={() => onPaper(r)}>Paper trade…</button>}
                             </div>
                             {explain[r.yahoo_symbol] && (
                               <div className="explain">

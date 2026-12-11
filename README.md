@@ -3,7 +3,7 @@
 A local Windows application that ranks liquid NSE stocks every trading day by their **model-estimated same-day closing
 return**, with calibrated probabilities, prediction intervals, data-quality flags and honest walk-forward evaluation.
 
-> **Research and paper trading only.** No broker integration, no real orders. Forecasts are statistical estimates from
+> **Research only.** No broker integration, no real orders. Forecasts are statistical estimates from
 > unofficial free data and can be wrong. Nothing here is investment advice, and no profit is implied or guaranteed.
 
 ---
@@ -133,7 +133,7 @@ Or double-click **`start_docker.bat`**. Then open **http://localhost:8090** (API
 * One container serves the API **and** the dashboard, and runs the daily jobs itself on NSE trading days
   (08:30 prepare, 09:00 pre-open report, 09:20 post-open update, IST). No Task Scheduler needed — but Docker Desktop
   and the PC must be running at those times.
-* `./data` is mounted into the container, so reports, models, the SQLite database and paper trades are shared with the
+* `./data` is mounted into the container, so reports, models and the SQLite database are shared with the
   non-Docker setup and survive restarts. On an empty `data` folder the first start downloads everything and trains
   the models automatically (~30 minutes; progress under **Data Status → Background jobs**).
 * Your `.env` (Gemini key) is read at runtime and is **not** copied into the image. Port is bound to 127.0.0.1 only.
@@ -184,8 +184,7 @@ If the PC is not set to IST the installer converts the times.
 `GET /api/health` · `GET /api/data/status` · `GET /api/universe` · `GET /api/report/latest?mode=` ·
 `GET /api/report/history` · `POST /api/report/generate` · `GET /api/report/export/{csv|json}` · `GET /api/stock/{symbol}` ·
 `GET /api/explain/{symbol}` · `POST /api/backtest/sameday` · `POST /api/backtest/overnight` · `GET /api/model/metrics` ·
-`POST /api/model/train` · `POST /api/data/prepare` · `GET /api/jobs/{id}` · `GET /api/paper/journal` ·
-`POST /api/paper/size` · `POST /api/paper/open` · `POST /api/paper/close/{id}` · legacy `GET /api/intraday/watchlist`.
+`POST /api/model/train` · `POST /api/data/prepare` · `GET /api/jobs/{id}` · legacy `GET /api/intraday/watchlist`.
 Long operations run as background jobs; poll `/api/jobs/{id}`.
 
 ## Tests
@@ -237,7 +236,7 @@ are validated; API keys stay in `.env` (git-ignored) and are never returned by t
 * **Survivorship bias**: the universe is today's liquid stocks applied to history; delisted names are missing. A
   point-in-time traded-value filter is applied during training to reduce, not remove, this bias.
 * Costs (brokerage, STT, exchange, SEBI, stamp, GST, slippage) are estimates; verify against your broker's contract note.
-* Daily price bands, halts, gaps and news can move prices far outside the interval; paper losses can exceed ₹100.
+* Daily price bands, halts, gaps and news can move prices far outside the interval; losses can exceed ₹100.
 
 ## Troubleshooting
 | Symptom | Fix |
@@ -261,7 +260,7 @@ backend/app/universe.py        liquid universe builder
 backend/app/features.py        point-in-time features + look-ahead tests
 backend/app/modeling.py        models, calibration, intervals, walk-forward, metrics
 backend/app/pipeline.py        prepare / train / report / outcomes / jobs
-backend/app/paper.py           paper trading, costs, limits (SQLite)
+backend/app/costs.py           trading costs (brokerage, STT, stamp, DP, GST, slippage)
 backend/app/news_llm.py        news retrieval, optional Gemini explanations
 backend/app/main.py            FastAPI routes
 backend/app/trading.py         legacy 5-minute rule watchlist + ORB diagnostic

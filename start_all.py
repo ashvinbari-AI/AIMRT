@@ -100,8 +100,10 @@ def run_for_phone(args) -> None:
     import secrets
     token = secrets.token_urlsafe(16)
     os.environ["IMI_LAN_TOKEN"] = token
+    # --reload: when the backend code is updated the server restarts by itself (same key), so new features work
+    # without stopping start_all.py. A job running at that moment (e.g. training) is interrupted and can be re-run.
     proc = spawn([str(python), "-m", "uvicorn", "app.main:app", "--app-dir", "backend",
-                  "--host", "0.0.0.0", "--port", str(API_PORT)], ROOT)
+                  "--host", "0.0.0.0", "--port", str(API_PORT), "--reload", "--reload-dir", "backend/app"], ROOT)
     try:
         if not wait_for(f"http://127.0.0.1:{API_PORT}/api/health", 60):
             sys.exit("API did not start within 60 s; see the output above.")

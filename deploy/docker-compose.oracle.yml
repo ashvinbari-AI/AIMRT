@@ -1,0 +1,34 @@
+# Oracle Cloud (or any Linux server): the app behind Caddy, which gets a free HTTPS certificate automatically.
+# Started by deploy/setup_oracle.sh. Manual: docker compose -f deploy/docker-compose.oracle.yml --env-file .env up -d --build
+services:
+  imi:
+    build: ..
+    image: indian-market-intelligence-ai:latest
+    container_name: imi-ai
+    restart: unless-stopped
+    env_file: ../.env                # IMI_LAN_TOKEN is required on a public server (setup_oracle.sh creates it)
+    environment:
+      ENABLE_SCHEDULER: "true"       # 08:30 prepare, 09:00 pre-open, 09:20 post-open, 19:00 learning (IST)
+      AUTO_BOOTSTRAP: "true"         # first start: symbols, history, models (~30 min)
+      TZ: Asia/Kolkata
+    volumes:
+      - ../data:/app/data
+    expose:
+      - "8000"                       # only Caddy can reach the app; nothing else is opened to the internet
+
+  caddy:
+    image: caddy:2
+    container_name: imi-caddy
+    restart: unless-stopped
+    depends_on: [imi]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      IMI_DOMAIN: ${IMI_DOMAIN:?set IMI_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+
+volumes:
+  caddy_data:

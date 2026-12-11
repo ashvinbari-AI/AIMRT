@@ -1,6 +1,6 @@
 """FastAPI backend for Indian Market Intelligence AI. Interactive docs: http://127.0.0.1:8000/docs
 
-API keys stay server-side; no route returns secrets. Paper-trading routes never contact a broker.
+API keys stay server-side; no route returns secrets. No route contacts a broker.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import db, market_calendar as cal, paper, pipeline, providers, universe
+from . import db, market_calendar as cal, pipeline, providers, universe
 from .config import IST, settings
 from .features import FEATURE_LABELS, adjusted, stock_indicators
 from .modeling import load_active
@@ -28,7 +28,7 @@ pipeline.setup_logging()
 log = logging.getLogger("imi.api")
 app = FastAPI(title="Indian Market Intelligence AI", version="2.0.0",
               description="NSE same-day close-return forecasts with walk-forward validation. Research only; "
-                          "paper trading only; not investment advice.")
+                          "not investment advice.")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["*"])
 SYMBOL_RE = re.compile(r"^[A-Za-z0-9&_\-^.]{1,30}$")
@@ -39,7 +39,7 @@ LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 async def lan_token_guard(request: Request, call_next):
     """Phone mode (start_all.py --phone) opens the app to the home Wi-Fi. Then IMI_LAN_TOKEN is set, and every /api
     call that does not come from this PC must carry that secret (header X-IMI-Token or ?token=), so other devices on
-    the network cannot read the journal, start training or place practice trades. This PC itself never needs it."""
+    the network cannot read reports or start training. This PC itself never needs it."""
     import hmac
     token = os.getenv("IMI_LAN_TOKEN", "")
     host = request.client.host if request.client else ""
@@ -56,9 +56,6 @@ def _startup():
     pipeline.mark_interrupted_jobs()
     from . import scheduler
     scheduler.start_if_enabled()
-    n = paper.migrate_json_journal()
-    if n:
-        log.info("migrated %s legacy paper trades into SQLite", n)
 
 
 @app.exception_handler(Exception)
@@ -109,7 +106,7 @@ def health():
     models = db.rows("SELECT version, horizon, status, trained_at_ist FROM model_runs WHERE is_active=1")
     return {"status": "ok", "server_time_ist": datetime.now(IST).isoformat(), "session_phase": cal.session_phase(),
             "next_target_session": str(cal.target_session()), "active_models": models,
-            "gemini_configured": settings.gemini_configured, "mode": "research + paper trading only",
+            "gemini_configured": settings.gemini_configured, "mode": "research only",
             "scheduler": __import__("app.scheduler", fromlist=["status"]).status()}
 
 
@@ -269,6 +266,21 @@ def export_excel():
                              headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 
+_swing_check_cache: dict = {}
+
+
+@app.get("/api/swing/check")
+def swing_check(refresh: bool = False):
+    """Saved Hold-ideas lists vs their latest closing prices (cached 10 minutes; downloads prices)."""
+    from . import swing_check as sc
+    hit = _swing_check_cache.get("v")
+    if hit and not refresh and (datetime.now(IST) - hit[0]).total_seconds() < 600:
+        return hit[1]
+    out = _clean(sc.check())
+    _swing_check_cache["v"] = (datetime.now(IST), out)
+    return out
+
+
 @app.get("/api/swing/latest")
 def swing_latest():
     """Hold ideas: buy at today's close, hold 20 sessions (app/swing_model.py)."""
@@ -301,74 +313,25 @@ def accuracy_history():
     return _clean({"rows": pd.read_csv(HISTORY).replace({np.nan: None}).to_dict("records")})
 
 
-_score_cache: dict = {}
-_score_lock = __import__("threading").Lock()
+@app.get("/api/today/latest")
+def today_latest():
+    from . import today_agent
+    return _clean(today_agent.latest())
 
 
-@app.get("/api/report/scorecard")
-def report_scorecard(mode: Literal["any", "preopen", "postopen"] = "any", refresh: bool = False):
-    """How the latest forecast is doing so far: each share's live price vs its previous close.
-    Provisional until the close; cached for 5 minutes because it downloads ~800 tickers."""
-    p = settings.reports_dir / ("latest_morning_gainer_report.json" if mode == "any" else f"latest_{mode}_report.json")
-    rep = _read_json(p)
-    if not rep or not rep.get("rows"):
-        return {"status": "none", "message": "No forecast yet."}
-    now = datetime.now(IST)
-    today = now.date().isoformat()
-    if rep["target_session"] > today or (rep["target_session"] == today
-                                         and cal.session_phase(now) in ("before_preopen", "preopen_session")):
-        return {"status": "not_started", "message": f"The market has not opened yet for {rep['target_session']}."}
-    if rep["target_session"] < today:
-        return {"status": "old", "message": f"This forecast was for {rep['target_session']}. Make a new forecast for today."}
-    with _score_lock:
-        hit = _score_cache.get(rep["id"])
-        if hit and not refresh and (now - hit[0]).total_seconds() < 300:
-            return hit[1]
-        tickers = [r["yahoo_symbol"] for r in rep["rows"]]
-        snap = providers.fetch_intraday_snapshot(tickers + ["^NSEI"], as_of=now)
-        from_open_mode = rep.get("mode") == "postopen"
-        rows, ranked = [], []
-        for r in rep["rows"]:
-            s = snap.get(r["yahoo_symbol"]) or {}
-            price = s.get("latest_price")
-            if price is None or not r.get("previous_close"):
-                continue
-            act = (price / r["previous_close"] - 1) * 100
-            # Grade each forecast on its own basis: post-open forecasts predict the move from today's open.
-            opn = r.get("opening_price") or s.get("open_price")
-            from_open = from_open_mode and r.get("expected_return_from_open_pct") is not None and opn
-            pred = r["expected_return_from_open_pct"] if from_open else r["expected_return_pct"]
-            move = (price / opn - 1) * 100 if from_open else act
-            rec = {"symbol": r["symbol"], "yahoo_symbol": r["yahoo_symbol"], "rank": r.get("rank"), "price": price,
-                   "actual_pct": act, "move_pct": move, "predicted_pct": pred,
-                   "direction_right": bool((move > 0) == (pred > 0)),
-                   "in_range": bool(r["interval_low_pct"] <= act <= r["interval_high_pct"])}
-            rows.append(rec)
-            if r.get("rank") is not None:
-                ranked.append(rec)
+@app.post("/api/today/run")
+def today_run():
+    """Make today's list now: the 9:20 forecast first if it is missing, then pre-open, deals and news."""
+    from . import today_agent
 
-        def summary(rs):
-            if not rs:
-                return None
-            return {"n": len(rs), "right": sum(x["direction_right"] for x in rs),
-                    "wrong": sum(not x["direction_right"] for x in rs), "went_up": sum(x["move_pct"] > 0 for x in rs),
-                    "avg_actual_pct": float(np.mean([x["move_pct"] for x in rs])),
-                    "avg_predicted_pct": float(np.mean([x["predicted_pct"] for x in rs])),
-                    "in_range": sum(x["in_range"] for x in rs)}
-
-        ranked.sort(key=lambda x: x["rank"])
-        nifty = snap.get("^NSEI", {}).get("latest_price")
-        nifty_prev = providers.read_cached_daily("^NSEI")
-        nifty_prev = nifty_prev[nifty_prev.index.date < now.date()]["Close"].iloc[-1] if len(nifty_prev) else None
-        out = _clean({"status": "ok", "final": cal.session_phase(now) == "after_close", "checked_at_ist": now.isoformat(),
-                      "target_session": rep["target_session"], "report_id": rep["id"], "mode": rep.get("mode"),
-                      "basis": "from_open" if from_open_mode else "from_previous_close",
-                      "nifty_pct": (nifty / nifty_prev - 1) * 100 if nifty and nifty_prev else None,
-                      "all": summary(rows), "top20": summary(ranked[:20]), "top50": summary(ranked[:50]),
-                      "rows": {x["yahoo_symbol"]: x for x in rows}})
-        _score_cache.clear()
-        _score_cache[rep["id"]] = (now, out)
-        return out
+    def job(progress=None):
+        rep = _read_json(settings.reports_dir / "latest_postopen_report.json") or {}
+        if rep.get("target_session") != datetime.now(IST).date().isoformat():
+            if progress:
+                progress("making today's 9:20 forecast (2-5 minutes)")
+            pipeline.generate_report("postopen")
+        return today_agent.build(progress)
+    return pipeline.start_job("today", job)
 
 
 class GenerateRequest(BaseModel):
@@ -574,69 +537,6 @@ def job(job_id: str):
     if not j:
         raise HTTPException(404, "job not found")
     return j
-
-
-# ----------------------------------------------------------------------------- paper trading
-class SizeRequest(BaseModel):
-    entry_price: float = Field(gt=0)
-    stop_loss: float = Field(gt=0)
-
-
-class PaperOpenRequest(BaseModel):
-    ticker: str = Field(min_length=3, max_length=30, pattern=r"^[A-Za-z0-9&_\-]+\.NS$")
-    symbol: str = ""
-    entry_price: float = Field(gt=0)
-    stop_loss: float = Field(gt=0)
-    target_price: float | None = Field(default=None, gt=0)
-    quantity: int = Field(gt=0, le=1_000_000)
-    manual_approval: bool = False
-    forecast_id: int | None = None
-    model_version: str | None = None
-    data_source: str | None = None
-    data_timestamp: str | None = None
-    notes: str = Field(default="Manual approval for paper trade only", max_length=500)
-
-
-class PaperCloseRequest(BaseModel):
-    exit_price: float = Field(gt=0)
-    notes: str = Field(default="Manual paper close", max_length=500)
-
-
-@app.get("/api/paper/journal")
-def paper_journal():
-    return _clean(paper.journal_summary())
-
-
-@app.post("/api/paper/size")
-def paper_size(req: SizeRequest):
-    try:
-        return paper.size_position(req.entry_price, req.stop_loss, paper.account_state()["cash_available_inr"])
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from None
-
-
-@app.post("/api/paper/check")
-def paper_check(req: dict):
-    """Risk checklist for a proposed practice trade (PASS/BLOCK with plain-language reasons)."""
-    return _clean(paper.risk_checks(req))
-
-
-@app.post("/api/paper/open")
-def paper_open(req: PaperOpenRequest):
-    try:
-        return paper.paper_open(req.model_dump())
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from None
-
-
-@app.post("/api/paper/close/{trade_id}")
-def paper_close(trade_id: str, req: PaperCloseRequest):
-    if not re.match(r"^[a-f0-9]{8}$", trade_id):
-        raise HTTPException(400, "Invalid trade id")
-    try:
-        return paper.paper_close(trade_id, req.model_dump())
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from None
 
 
 # ----------------------------------------------------------------------------- legacy intraday watchlist

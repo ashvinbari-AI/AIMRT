@@ -1,0 +1,4 @@
+{$IMI_DOMAIN} {
+	encode gzip
+	reverse_proxy imi:8000
+}

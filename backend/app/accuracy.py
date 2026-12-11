@@ -6,6 +6,7 @@ report in data/reports/accuracy_history.csv; grade_all() grades every saved repo
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import pandas as pd
 
 from .config import IST, settings
 
+log = logging.getLogger("imi.accuracy")
 HISTORY = settings.reports_dir / "accuracy_history.csv"
 GRADED = settings.reports_dir / "graded"
 
@@ -98,8 +100,8 @@ def diagnose(R: pd.DataFrame, mode: str, nifty: dict, ranked: pd.DataFrame) -> d
         move = (R["actual_close"] / R["opening_price"] - 1) * 100 if from_open and "opening_price" in R \
             else R["actual_return_pct"]
         out["ranking_ic"] = float(R["expected_relative_pct"].rank().corr(move.rank()))
-        top = ranked.head(10)
-        out["top10_vs_avg_pct"] = float(move.loc[top.index].mean() - move.mean()) if len(top) else None
+        top = move.reindex(ranked.head(10).index).dropna()       # top-10 shares with a known closing price
+        out["top10_vs_avg_pct"] = float(top.mean() - move.mean()) if len(top) else None
     mk, rk = out.get("market_call_right"), out.get("ranking_ic")
     parts = []
     if mk is not None:
@@ -107,8 +109,10 @@ def diagnose(R: pd.DataFrame, mode: str, nifty: dict, ranked: pd.DataFrame) -> d
                      f"actual {out['nifty_actual_pct']:+.2f}%.")
     if rk is not None:
         good = rk > 0
-        parts.append(f"Share ranking {'WORKED' if good else 'FAILED'}: top 10 did {out['top10_vs_avg_pct']:+.2f}% vs the "
-                     f"average share (ranking score {rk:+.3f}).")
+        t10 = out.get("top10_vs_avg_pct")
+        parts.append(f"Share ranking {'WORKED' if good else 'FAILED'}: "
+                     + (f"top 10 did {t10:+.2f}% vs the average share " if t10 is not None else "")
+                     + f"(ranking score {rk:+.3f}).")
     if mk is False and rk is not None and rk > 0:
         parts.append("Most up/down calls were wrong because the market direction was wrong, not the share picks.")
     out["verdict"] = " ".join(parts)
@@ -145,7 +149,11 @@ def grade_all(files: list[Path] | None = None, quiet: bool = False) -> list[dict
             continue
         if rep["target_session"] > datetime.now(IST).date().isoformat():
             continue
-        res = grade(rep)
+        try:
+            res = grade(rep)
+        except Exception as e:      # one bad report must not stop grading the others (or the learning after it)
+            log.warning("could not grade %s: %s", rep.get("id"), e)
+            continue
         if res:
             save(*res)
             out.append(res[1])

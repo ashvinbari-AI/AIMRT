@@ -72,6 +72,8 @@ def prepare(refresh_universe_days: int = 7, provider=None) -> dict:
     try:
         from .accuracy import grade_all
         out["graded_reports"] = len(grade_all(quiet=True))
+        from . import today_agent      # catch up on a day the afternoon learning missed
+        out["graded_today_lists"] = today_agent.grade_all()
     except Exception as e:  # grading is a report on the past; it must never block today's forecast
         log.warning("accuracy grading failed: %s", e)
     write_status("prepare_done", failed=len(out["daily"]["failed"]), updated=out["daily"]["updated"])
@@ -299,7 +301,13 @@ def generate_report(mode: str = "preopen", refresh: bool = True, at: datetime | 
             raise RuntimeError("Liquid universe is empty; run prepare (python backend/run_report.py prepare).")
         fetch = None
         if refresh and panel is None:
-            fetch = providers.update_daily(tickers + list(universe.BENCHMARKS) + _cue_tickers(), provider)
+            # The morning 'prepare' already downloads every share's history; when the cache holds the previous
+            # session, skip the ~1.5-minute re-download so the 9:20 list is ready sooner.
+            nsei = providers.read_cached_daily("^NSEI")
+            if provider is None and len(nsei) and nsei.index.max().date() >= cal.previous_trading_day(target, hol):
+                fetch = {"skipped": "cache already holds the previous session", "updated": None, "error": None, "failed": []}
+            else:
+                fetch = providers.update_daily(tickers + list(universe.BENCHMARKS) + _cue_tickers(), provider)
             refresh_nse_data(5, quick=True)
             if fetch["error"] or fetch["updated"] == 0:
                 warnings.append(f"Market-data refresh problem: {fetch['error'] or 'no symbols updated'}; using cache where available.")
@@ -413,7 +421,7 @@ def generate_report(mode: str = "preopen", refresh: bool = True, at: datetime | 
         rows = ranked + unranked
         if with_news and rows:
             top = [r for r in ranked[:settings.news_top_n]]
-            with ThreadPoolExecutor(max_workers=4) as ex:
+            with ThreadPoolExecutor(max_workers=10) as ex:
                 res_news = list(ex.map(lambda r: gather_news(r["name"], r["symbol"], days=3, before=at), top))
             for r, n in zip(top, res_news):
                 news_rows[r["yahoo_symbol"]] = n
@@ -510,7 +518,7 @@ def _apply_trade_filter(rows: list[dict], V: pd.DataFrame, preds: pd.DataFrame, 
     return {"status": "not_validated", "picks": [], "watchlist": brief,
             "note": f"Model status is '{status}': the walk-forward backtest did not show a profit after costs at a "
                     "realistic entry price, so no share is marked tradeable. The watchlist shows shares that pass "
-                    "the filter's other gates, for paper trading only."}
+                    "the filter's other gates, to watch only."}
 
 
 def train_hold_ideas(panel, market, progress, evaluate: bool, save: bool = True) -> str:
@@ -553,6 +561,11 @@ def evening_learn(progress=None) -> dict:
     out["daily"] = {k: v for k, v in providers.update_daily(tickers).items() if k != "failed"}
     out["nse"] = refresh_nse_data(5)
     out["graded"] = len(grade_all(quiet=True))
+    try:
+        from . import today_agent
+        out["graded_today_lists"] = today_agent.grade_all()
+    except Exception as e:  # grading the past must never block learning
+        log.warning("today's list grading failed: %s", e)
     health = model_health.check_all()
     out["health"] = {m: h["status"] for m, h in health.items()}
     if settings.model_engine != "v3":

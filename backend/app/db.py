@@ -1,4 +1,4 @@
-"""Local SQLite storage for forecasts, outcomes, model metadata, provider logs and paper trades."""
+"""Local SQLite storage for forecasts, outcomes, model metadata and provider logs."""
 from __future__ import annotations
 
 import json
@@ -60,18 +60,6 @@ CREATE TABLE IF NOT EXISTS observations_meta (
     source TEXT, timezone TEXT, first_observation TEXT, last_observation TEXT,
     retrieved_at_ist TEXT, n_rows INTEGER, quality TEXT,
     PRIMARY KEY (yahoo_symbol, interval)
-);
-CREATE TABLE IF NOT EXISTS paper_trades (
-    id TEXT PRIMARY KEY,
-    ticker TEXT NOT NULL, symbol TEXT, side TEXT DEFAULT 'BUY',
-    entry_price REAL NOT NULL, stop_loss REAL NOT NULL, target_price REAL,
-    quantity INTEGER NOT NULL,
-    planned_risk_inr REAL, planned_loss_including_costs_inr REAL,
-    entry_time_ist TEXT, status TEXT NOT NULL,
-    exit_price REAL, exit_time_ist TEXT,
-    gross_pnl_inr REAL, estimated_costs_inr REAL, net_pnl_inr REAL,
-    forecast_id INTEGER, model_version TEXT, data_source TEXT, data_timestamp TEXT,
-    notes TEXT, exit_notes TEXT, payload TEXT
 );
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY, kind TEXT, status TEXT, started_at_ist TEXT, finished_at_ist TEXT,

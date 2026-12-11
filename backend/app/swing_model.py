@@ -195,13 +195,8 @@ def write_report(V: pd.DataFrame, rows_by_ticker: dict, target: str, generated_a
                     "helped_by": [plain_reason(f) for f in reasons[i].get("supporting", [])[:3]],
                     "held_back_by": [plain_reason(f) for f in reasons[i].get("opposing", [])[:2]]})
     out.sort(key=lambda x: -x["score"])
-    from . import providers
-    from .target_stop import STOP, TARGET, outcomes, summary
-    for x in out:                       # each share's own 5-year replay: +5% target vs -5% stop within H sessions
-        try:
-            x["target_stop"] = summary(outcomes(providers.read_cached_daily(x["yahoo_symbol"])))
-        except Exception:
-            x["target_stop"] = None
+    from .target_stop import STOP, TARGET
+    add_history(out)
     buckets = b.evaluation.get("win_rate_by_rank") or []
     n = len(out)
     for i, x in enumerate(out, 1):
@@ -215,7 +210,20 @@ def write_report(V: pd.DataFrame, rows_by_ticker: dict, target: str, generated_a
            "entry": "buy at the close of the forecast day (around 15:25-15:30)", "exit": f"sell at the close {H} trading days later",
            "evaluation": b.evaluation, "rows": out}
     FILE.write_text(json.dumps(rep, indent=1, default=str), encoding="utf-8")
+    from .swing_check import archive
+    archive(rep)
     return rep
+
+
+def add_history(rows: list[dict]) -> None:
+    """Each share's own 5-year replay: +5% target vs -5% stop, and plain buy-hold-sell over H sessions."""
+    from . import providers
+    from .target_stop import outcomes, summary
+    for x in rows:
+        try:
+            x["target_stop"] = summary(outcomes(providers.read_cached_daily(x["yahoo_symbol"])))
+        except Exception:
+            x["target_stop"] = None
 
 
 def latest() -> dict:

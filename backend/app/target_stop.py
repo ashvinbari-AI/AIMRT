@@ -40,9 +40,13 @@ def summary(o: pd.DataFrame) -> dict | None:
         return None
     share = o["outcome"].value_counts(normalize=True)
     tgt = o[o["outcome"] == "target"]
+    from .modeling import round_trip_cost_pct
+    net = o["end_ret"].astype(float) - round_trip_cost_pct(delivery=True)     # plain "buy, hold H sessions, sell", after costs
     return {"cases": int(len(o)), "target_first": round(float(share.get("target", 0)), 3),
             "stop_first": round(float(share.get("stop", 0)), 3), "neither": round(float(share.get("neither", 0)), 3),
-            "median_days_to_target": int(tgt["days"].median()) if len(tgt) else None}
+            "median_days_to_target": int(tgt["days"].median()) if len(tgt) else None,
+            "hold_win_rate": round(float((net > 0).mean()), 3), "hold_avg_pct": round(float(net.mean() * 100), 2),
+            "from": str(o.index.min().date())}
 
 
 def bucket_summary(P: pd.DataFrame, panel: dict, top: float = 0.99) -> dict | None:

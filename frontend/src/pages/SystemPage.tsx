@@ -67,7 +67,7 @@ export default function SystemPage() {
         <div className="panel sysCard">
           <h3><Brain size={20} /> Learn from today</h3>
           <p>Checks today's forecasts against the real closing prices, notes what went wrong, and updates the models with today's
-            data. Runs by itself at <b>7 pm</b> if the app is open; press this if you close the app earlier. Takes about <b>15–20 minutes</b>.</p>
+            data. Runs by itself at <b>4:15 pm</b> if the app is open; press this if it did not run. Takes about <b>15–20 minutes</b>.</p>
           <p className="small">Last learning: <b>{when(s?.last_learning?.at_ist)}</b>
             {s?.last_learning && <> · {s.last_learning.graded} report(s) graded</>}</p>
           <button className="big" disabled={!!running} onClick={() => start('learn')}>
